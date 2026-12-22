@@ -17,6 +17,72 @@ at login the keyring and Docker are usually not ready yet. Start them with
 OpenRC removes the session bus and Wayland addresses from service environments.
 NOCA saves them in `$XDG_RUNTIME_DIR/noca-session` before each start.
 
+## Install
+
+You need:
+
+- OpenRC 0.60 or newer with user services. `rc-status --user` must work.
+- Go 1.26.12 or newer, Git and curl, to build and install.
+- Docker, running, and usable without root. `docker ps` must work as your user.
+- A credential store: an unlocked Secret Service keyring, such as GNOME Keyring.
+- For the local target: a Wayland session, Xwayland, xauth, D-Bus, lsof, a small
+  window manager such as openbox, a screenshot tool such as scrot, and Chrome or
+  Chromium.
+
+```sh
+git clone -b openrc-user-services https://github.com/Quaziimoto/NOCA.git
+cd NOCA
+./scripts/install-openrc.sh
+```
+
+This builds `noca` from source, downloads a checksum-verified Cosign, and installs
+for your user only: a `noca` command in `~/.local/bin` and the programs in
+`~/.local/share/noca`. To update, run `git pull` and the script again.
+
+Do not use `scripts/install.sh`. It downloads NVIDIA's release, which has no
+OpenRC support.
+
+## First start
+
+The local target's ports are open to your network. Block them first, for example
+with [noca-guard](https://github.com/Quaziimoto/noca-guard).
+
+Run these in a terminal inside your Wayland session. The names `laptop` and
+`demo` are examples.
+
+```sh
+noca credentials doctor          # should report "ready"
+noca gateway start
+noca vm add local --name laptop --host 172.17.0.1
+noca sandbox create --lite --name demo
+noca sandbox link demo laptop
+```
+
+`172.17.0.1` is Docker's usual bridge address; check yours with
+`ip -4 addr show docker0`. A Lite sandbox needs no model or API key. Try it with:
+
+```sh
+noca task session start demo
+noca task view demo
+```
+
+After a reboot, start Docker, then:
+
+```sh
+noca gateway start
+noca vm services start laptop
+```
+
+## Uninstall
+
+```sh
+noca vm services stop laptop
+noca gateway stop
+rm ~/.local/bin/noca ~/.local/share/noca/bin/noca ~/.local/share/noca/bin/cosign
+```
+
+Settings and sandbox data stay in `~/.noca`.
+
 ## Local target
 
 `noca vm add local` needs no root and no VM. It runs the signed controllers in a

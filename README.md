@@ -1,5 +1,11 @@
 # NVIDIA Open Computer Agent (NOCA)
 
+> [!NOTE]
+> **This is an unofficial fork of [NVIDIA/NOCA](https://github.com/NVIDIA/NOCA) that adds
+> OpenRC support**, so NOCA runs on Linux systems without systemd, such as Gentoo.
+> It is not affiliated with or supported by NVIDIA. To install it, see
+> [OpenRC support](docs/openrc.md). The rest of this page is NVIDIA's.
+
 ## When to use NOCA
 
 NOCA is an experimental toolkit for researchers studying secure computer use by AI agents across desktop applications, browsers and terminals. Use it to run a task on an isolated target machine, vary the models used for planning and execution, and inspect tool approvals, recorded actions and outcomes.
