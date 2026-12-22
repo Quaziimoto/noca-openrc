@@ -53,7 +53,7 @@ func TestManagedSSHBaselineParsesWithOpenSSH(t *testing.T) {
 		t.Fatalf("sshd rejected baseline: %v: %s", err, output)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(strings.ToLower(baseline)), "\n") {
-		if !strings.Contains(string(output), line+"\n") {
+		if !strings.Contains(strings.ToLower(string(output)), line+"\n") {
 			t.Errorf("effective sshd configuration is missing %q", line)
 		}
 	}
