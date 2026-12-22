@@ -23,7 +23,7 @@ const (
 	linuxServicePrefix   = "noca-openshell-"
 )
 
-// ServiceState is a read-only observation from launchd, systemd, or the
+// ServiceState is a read-only observation from launchd, systemd, OpenRC, or the
 // standalone fallback. Ownership is established separately from these fields.
 type ServiceState struct {
 	Manager     string
@@ -75,6 +75,8 @@ func (s systemStateInspector) Services(ctx context.Context, manager string, uid 
 		return s.launchdServices(ctx, uid)
 	case systemdUserManager:
 		return s.systemdServices(ctx)
+	case openrcUserManager:
+		return s.openrcServices(ctx)
 	case "standalone":
 		return nil, nil
 	default:

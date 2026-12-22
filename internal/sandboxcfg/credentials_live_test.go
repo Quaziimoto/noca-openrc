@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -26,16 +27,9 @@ func TestLiveNativeCredentialDelivery(t *testing.T) {
 	if err := os.WriteFile(path, []byte("[services]\n  base_host='old'\n  auth_token='legacy-synthetic-token'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	run := func(token string) {
-		public, _ := json.Marshal(map[string]any{"config": path, "host": "127.0.0.1", "header": "Authorization", "ca": "", "length": len(token)})
-		command := exec.Command(python, "-c", SecureNativeServicesScript(string(public)))
-		command.Stdin = strings.NewReader(token)
-		output, err := command.CombinedOutput()
-		if err != nil || !bytes.Contains(output, []byte("NOCA_RUNTIME_CREDENTIAL_READY")) {
-			t.Fatalf("native delivery failed: %v, %s", err, output)
-		}
-	}
-	run("synthetic-native-runtime-token")
+	t.Cleanup(func() { deliverLiveNativeToken(t, python, "") })
+	deliverLiveNativeToken(t, python, "synthetic-native-runtime-token")
+	configureLiveNativeServices(t, python, path, true)
 	text, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -47,10 +41,38 @@ func TestLiveNativeCredentialDelivery(t *testing.T) {
 	if output, err := check.CombinedOutput(); err != nil {
 		t.Fatalf("agent runtime consumption failed: %v, %s", err, output)
 	}
-	run("")
-	text, _ = os.ReadFile(path)
+	configureLiveNativeServices(t, python, path, false)
+	deliverLiveNativeToken(t, python, "")
+	text, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if bytes.Contains(text, []byte("auth_token_file")) {
 		t.Fatal("unlink retained runtime credential source")
 	}
+	tokenPath := filepath.Join("/dev/shm", "noca-credentials-"+strconv.Itoa(os.Getuid()), "service-token")
+	if _, err := os.Lstat(tokenPath); !os.IsNotExist(err) {
+		t.Fatalf("unlink retained token file: %v", err)
+	}
 	t.Log("PASS: production delivery script, memory-backed secret file, agent consumption, plaintext removal, unlink cleanup")
+}
+
+func deliverLiveNativeToken(t *testing.T, python, token string) {
+	t.Helper()
+	command := exec.Command(python, "-I", "-S", "-c", serviceTokenScript, strconv.Itoa(len(token)))
+	command.Stdin = strings.NewReader(token)
+	output, err := command.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(output)) != "NOCA_TOKEN_PLACED" {
+		t.Fatalf("native delivery failed: %v, %s", err, output)
+	}
+}
+
+func configureLiveNativeServices(t *testing.T, python, path string, useToken bool) {
+	t.Helper()
+	public, _ := json.Marshal(map[string]any{"config": path, "host": "127.0.0.1", "header": "Authorization", "ca": "", "use_token": useToken})
+	command := exec.Command(python, "-c", configureServicesScript, string(public))
+	output, err := command.CombinedOutput()
+	if err != nil || !bytes.Contains(output, []byte("NOCA_RUNTIME_CREDENTIAL_READY")) {
+		t.Fatalf("native configuration failed: %v, %s", err, output)
+	}
 }

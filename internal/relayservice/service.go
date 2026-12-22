@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/NVIDIA/NOCA/internal/config"
+	"github.com/NVIDIA/NOCA/internal/openrc"
 )
 
 type Service struct {
@@ -53,6 +54,9 @@ func (s Service) path() (string, error) {
 	case "darwin":
 		return filepath.Join(s.Home, "Library", "LaunchAgents", s.Label()+".plist"), nil
 	case "linux":
+		if openrc.Available() {
+			return filepath.Join(openrc.InitDirectory(s.Home), s.Label()), nil
+		}
 		return filepath.Join(s.Home, ".config", "systemd", "user", s.Label()+".service"), nil
 	default:
 		return "", fmt.Errorf("managed relay is unsupported on %s", runtime.GOOS)
@@ -94,6 +98,9 @@ func (s Service) ensure(ctx context.Context, restart bool) error {
 	if err != nil {
 		return err
 	}
+	if openrc.Available() {
+		return s.ensureOpenRC(ctx, path, restart)
+	}
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
@@ -106,7 +113,7 @@ func (s Service) ensure(ctx context.Context, restart bool) error {
 		return err
 	}
 	changed := len(previous) > 0 && string(previous) != content
-	if err = s.writeDefinition(path, content); err != nil {
+	if err = s.writeDefinition(path, content, 0o600); err != nil {
 		return err
 	}
 	if restart && !changed && runtime.GOOS == "darwin" {
@@ -124,6 +131,9 @@ func (s Service) Remove(ctx context.Context) error {
 	path, err := s.path()
 	if err != nil {
 		return err
+	}
+	if openrc.Available() {
+		return s.removeOpenRC(ctx, path)
 	}
 	if runtime.GOOS == "linux" {
 		return s.removeLinux(ctx, path)
@@ -173,7 +183,7 @@ func (s Service) removeLinux(ctx context.Context, path string) error {
 func (s Service) logPath() string {
 	return filepath.Join(s.Home, config.DirName, "relay", s.Label()+".log")
 }
-func (s Service) writeDefinition(path, content string) error {
+func (s Service) writeDefinition(path, content string, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(s.logPath()), 0700); err != nil {
 		return err
 	}
@@ -190,7 +200,7 @@ func (s Service) writeDefinition(path, content string) error {
 	}
 	defer func() { _ = os.Remove(file.Name()) }()
 	_, err = file.WriteString(content)
-	err = errors.Join(err, file.Close())
+	err = errors.Join(err, file.Chmod(mode), file.Close())
 	if err != nil {
 		return err
 	}

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/NVIDIA/NOCA/internal/openrc"
 )
 
 const (
@@ -227,6 +229,13 @@ func (m *Manager) PreflightNew(ctx context.Context, port int) error {
 func (m *Manager) platformServiceManager() string {
 	if m.GOOS == "darwin" {
 		return "launchd"
+	}
+	return m.linuxServiceManager()
+}
+
+func (m *Manager) linuxServiceManager() string {
+	if m.GOOS == "linux" && openrc.Available() {
+		return openrcUserManager
 	}
 	return systemdUserManager
 }
@@ -496,6 +505,9 @@ func (m *Manager) stopObservedServiceProcess(ctx context.Context, service Servic
 		return err
 	case systemdUserManager:
 		_, err := m.RunCommand(ctx, "systemctl", []string{"--user", "disable", "--now", service.Identity}, nil)
+		return err
+	case openrcUserManager:
+		_, err := m.RunCommand(ctx, "rc-service", []string{"--user", service.Identity, "stop"}, nil)
 		return err
 	case "standalone":
 		if service.PID < 1 {

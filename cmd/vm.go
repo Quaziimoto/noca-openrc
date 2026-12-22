@@ -481,11 +481,8 @@ var newVMManager = func() vmManager {
 	manager.ServiceController = serviceInstaller
 	manager.SandboxLinkStore = sandboxLinkStoreAdapter{store: sandbox.NewStore(config.SandboxesPath())}
 	manager.UnlinkSandbox = func(ctx context.Context, sandboxID string) error {
-		linker := sandbox.NewLinker(sandbox.NewStore(config.SandboxesPath()), manager.Store, nil)
-		linker.RuntimeForRecord = func(record sandbox.Record) (sandbox.ConfigRuntime, error) {
-			return resolveRuntimeForSandboxRecord(record, io.Discard)
-		}
-		_, err := linker.Unlink(ctx, sandboxID)
+		linker := buildSandboxLinker(manager.Store)
+		_, err := unlinkSandboxWithGatewayLock(ctx, linker, sandboxID)
 		return err
 	}
 	return manager

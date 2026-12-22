@@ -75,6 +75,7 @@ type activeServiceStage struct {
 type RemoteServiceInstaller struct {
 	RunInput      func(context.Context, sshClient, string, []byte) error
 	local         bool
+	openrc        bool // local target managed by OpenRC user services
 	verifyPackage func(context.Context, ServicePackageRef) error
 	LockServices  func(context.Context, sshClient, string, RemoteServiceInstaller) (RemoteServiceInstaller, func(), error)
 	Dial          sshDialFunc
@@ -325,7 +326,11 @@ func (i RemoteServiceInstaller) runRemoteHostSetup(ctx context.Context, client s
 	if plan.hostSetupCmd == "" {
 		return nil
 	}
-	remoteInstallProgress(progress, "Installing Linux host prerequisites with sudo")
+	if i.openrc {
+		remoteInstallProgress(progress, "Checking desktop prerequisites")
+	} else {
+		remoteInstallProgress(progress, "Installing Linux host prerequisites with sudo")
+	}
 	setupOutput, err := i.runCommand()(ctx, client, plan.hostSetupCmd)
 	if err != nil {
 		return remoteServiceCommandError("run Linux host setup", plan.stageDir, err, "setup", setupOutput)
@@ -335,7 +340,7 @@ func (i RemoteServiceInstaller) runRemoteHostSetup(ctx context.Context, client s
 
 func (i RemoteServiceInstaller) launchRemoteServices(ctx context.Context, client sshClient, opts InstallOptions, plan remoteInstallPlan) (string, error) {
 	if opts.SecureCredentials && strings.HasPrefix(opts.Package.Platform, "linux-") {
-		if _, err := i.runCommand()(ctx, client, secureLinuxLaunchCommand(plan.stageDir)); err != nil {
+		if err := i.launchSecureLinuxServices(ctx, client, plan.stageDir); err != nil {
 			return "", err
 		}
 		if err := i.verifySecureLinuxServices(ctx, client, plan.stageDir, opts.ServiceAuthToken); err != nil {
@@ -603,7 +608,7 @@ func (i RemoteServiceInstaller) existingServiceStage(ctx context.Context, client
 	case macOSARM64ServicePlatform, macOSX8664ServicePlatform:
 		command = "cat " + shellQuote(path.Join(macRoot, serviceActiveStageFileName))
 	case linuxX8664ServicePlatform, linuxARM64ServicePlatform:
-		markerPath := path.Join(linuxServiceInstallRoot, serviceActiveStageFileName)
+		markerPath := path.Join(i.linuxServiceRoot(), serviceActiveStageFileName)
 		script := fmt.Sprintf("test -s %s && cat %s", shellQuote(markerPath), shellQuote(markerPath))
 		command = shellCommandPrefix + shellQuote(script)
 	case "windows":
@@ -623,10 +628,14 @@ Get-Content -LiteralPath $marker -Raw
 	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &marker); err != nil {
 		return "", fmt.Errorf("decode active NOCA services stage marker: %w", err)
 	}
-	return validateActiveServiceStage(marker, platform, macRoot)
+	root := macRoot
+	if isLinuxServicePlatform(platform) {
+		root = i.linuxServiceRoot()
+	}
+	return validateActiveServiceStage(marker, platform, root)
 }
 
-func validateActiveServiceStage(marker activeServiceStage, platform, macRoot string) (string, error) {
+func validateActiveServiceStage(marker activeServiceStage, platform, root string) (string, error) {
 	marker.Version = strings.TrimSpace(marker.Version)
 	marker.Path = normalizeRemoteWindowsPath(marker.Path)
 	if marker.Version == "" || marker.Path == "" {
@@ -636,9 +645,9 @@ func validateActiveServiceStage(marker activeServiceStage, platform, macRoot str
 		if !isWindowsDriveAbsolutePath(marker.Path) || !strings.Contains(strings.ToLower(marker.Path), "/noca-services/") {
 			return "", fmt.Errorf("active NOCA services stage marker contains invalid path %q", marker.Path)
 		}
-	} else if isMacOSServicePlatform(platform) && path.Dir(marker.Path) != macRoot {
+	} else if isMacOSServicePlatform(platform) && path.Dir(marker.Path) != root {
 		return "", fmt.Errorf("active macOS services stage marker contains invalid path %q", marker.Path)
-	} else if !isMacOSServicePlatform(platform) && path.Dir(marker.Path) != linuxServiceInstallRoot {
+	} else if !isMacOSServicePlatform(platform) && path.Dir(marker.Path) != root {
 		return "", fmt.Errorf("active NOCA services stage marker contains invalid path %q", marker.Path)
 	}
 	if path.Base(marker.Path) != marker.Version {
@@ -670,7 +679,7 @@ func (i RemoteServiceInstaller) writeActiveServiceStage(ctx context.Context, cli
 		}
 		markerPath = path.Join(root, serviceActiveStageFileName)
 	case linuxX8664ServicePlatform, linuxARM64ServicePlatform:
-		markerPath = path.Join(linuxServiceInstallRoot, serviceActiveStageFileName)
+		markerPath = path.Join(i.linuxServiceRoot(), serviceActiveStageFileName)
 	case "windows":
 		markerPath = windowsJoinPath(path.Dir(marker.Path), serviceActiveStageFileName)
 	default:
@@ -1529,13 +1538,20 @@ func (i RemoteServiceInstaller) refreshSecureLinuxAuth(ctx context.Context, clie
 	if err := i.installSecureLinuxCredentials(ctx, client, install, stageDir); err != nil {
 		return err
 	}
-	if _, err := i.runCommand()(ctx, client, "sudo -n systemctl restart "+shellQuote(secureLinuxUnit(stageDir))); err != nil {
+	if i.openrc {
+		if err := i.launchOpenRCServices(ctx, client, stageDir); err != nil {
+			return err
+		}
+	} else if _, err := i.runCommand()(ctx, client, "sudo -n systemctl restart "+shellQuote(secureLinuxUnit(stageDir))); err != nil {
 		return err
 	}
 	return i.verifySecureLinuxServices(ctx, client, stageDir, token)
 }
 
 func (i RemoteServiceInstaller) buildLinuxPlan(opts InstallOptions, version, fileName string) (string, string, string, string, string, string, string, string, error) {
+	if i.openrc {
+		return i.buildOpenRCPlan(version, fileName)
+	}
 
 	stageDir := path.Join(linuxServiceInstallRoot, version)
 	remoteArchive := path.Join(stageDir, fileName)

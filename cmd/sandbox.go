@@ -533,20 +533,33 @@ type sandboxLinker interface {
 	EnsureLinkedForTask(string) (sandbox.Record, error)
 }
 
-var newSandboxLinker = func() (sandboxLinker, error) {
-	linker := sandbox.NewLinker(
-		sandbox.NewStore(config.SandboxesPath()),
-		vm.NewStore(config.VMsPath()),
-		nil,
-	)
-	linker.ReconcileRelay = reconcileLinkedRelay
-	linker.RuntimeForRecord = func(record sandbox.Record) (sandbox.ConfigRuntime, error) {
-		runtime, err := resolveRuntimeForSandboxRecord(record, io.Discard)
-		if err != nil {
-			return nil, err
-		}
-		return runtime, nil
+func deliverSandboxToken(ctx context.Context, record sandbox.Record, token string) error {
+	manifest, _, err := loadGatewayLifecycleState()
+	if err != nil {
+		return err
 	}
+	if manifest.Lifecycle != "" && manifest.Lifecycle != managedgateway.LifecycleRunning {
+		return gatewayLifecycleActionError(manifest)
+	}
+	workspace, err := record.ManagedGatewayWorkspace(manifest.Name, manifest.Endpoint)
+	if err != nil {
+		return err
+	}
+	return sandboxcfg.DeliverServiceToken(ctx, manifest.DockerHost, record.OpenShellObjectID, manifest.Name, workspace, token)
+}
+
+func buildSandboxLinker(vms *vm.Store) *sandbox.Linker {
+	linker := sandbox.NewLinker(sandbox.NewStore(config.SandboxesPath()), vms, nil)
+	linker.DeliverToken = deliverSandboxToken
+	linker.RuntimeForRecord = func(record sandbox.Record) (sandbox.ConfigRuntime, error) {
+		return resolveRuntimeForSandboxRecord(record, io.Discard)
+	}
+	return linker
+}
+
+var newSandboxLinker = func() (sandboxLinker, error) {
+	linker := buildSandboxLinker(vm.NewStore(config.VMsPath()))
+	linker.ReconcileRelay = reconcileLinkedRelay
 	return linker, nil
 }
 
@@ -786,12 +799,22 @@ func runSandboxUnlink(ctx context.Context, stdout io.Writer, sandboxID string) e
 	if err != nil {
 		return err
 	}
-	result, err := linker.Unlink(ctx, sandboxID)
+	result, err := unlinkSandboxWithGatewayLock(ctx, linker, sandboxID)
 	if err != nil {
 		return err
 	}
 	_, err = fmt.Fprintf(stdout, "Unlinked sandbox %s from VM %s (%s)\n", result.Sandbox.ID, result.PreviousVM.DisplayName, result.PreviousVM.Address)
 	return err
+}
+
+func unlinkSandboxWithGatewayLock(ctx context.Context, linker sandboxLinker, sandboxID string) (sandbox.UnlinkResult, error) {
+	var result sandbox.UnlinkResult
+	err := withGatewayMutation(ctx, func() error {
+		var err error
+		result, err = linker.Unlink(ctx, sandboxID)
+		return err
+	})
+	return result, err
 }
 
 func runSandboxTools(ctx context.Context, stdout io.Writer, target string) error {

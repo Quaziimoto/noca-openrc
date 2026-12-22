@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/NVIDIA/NOCA/internal/openrc"
 )
 
 type lifecycleSSHOperation func(context.Context, RemoteServiceInstaller, sshClient, string) (ServiceLifecycleStatus, error)
@@ -65,6 +67,12 @@ func (i RemoteServiceInstaller) launchServicesLocked(ctx context.Context, client
 		windowsTaskName = windowsScheduledTaskName(stageVersion(stageDir))
 		startCommand = windowsScheduledTaskStartCommand(stageDir, windowsTaskName)
 		verifyCommand = windowsServiceVerifyCommand(stageDir)
+	}
+	if i.openrc {
+		if err := openrc.SaveSession(); err != nil {
+			return before, fmt.Errorf("record session for controller services: %w", err)
+		}
+		startCommand = openrcServiceCommand(stageDir, "restart")
 	}
 	output, err := i.runCommand()(ctx, client, startCommand)
 	if err != nil {
@@ -244,6 +252,11 @@ func (i RemoteServiceInstaller) observeLinuxServices(ctx context.Context, client
 }
 
 func (i RemoteServiceInstaller) stopLinuxServices(ctx context.Context, client sshClient, stageDir string) error {
+	if i.openrc {
+		if err := i.stopOpenRCServices(ctx, client, stageDir); err != nil {
+			return err
+		}
+	}
 	output, err := i.runCommand()(ctx, client, linuxServiceStopCommand(stageDir))
 	if err != nil {
 		return remoteServiceCommandError("stop NOCA services", stageDir, err, "stop", output)
@@ -716,6 +729,9 @@ Write-Output 'NOCA_SERVICES_STOPPED=true'
 // Validate launch assets before stopping a running bundle. Existing Windows
 // wrapper/verifier files are refreshed by start, but the package must exist.
 func (i RemoteServiceInstaller) preflightServiceStart(ctx context.Context, client sshClient, platform, stage string) error {
+	if i.openrc {
+		return i.verifyOpenRCDefinition(stage)
+	}
 	script := fmt.Sprintf(`set -eu
 stage=%s
 secure_unit="noca-services-$(printf '%%s' "$stage" | sha256sum | cut -c1-16).service"

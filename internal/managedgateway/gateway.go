@@ -325,7 +325,7 @@ func (m Manifest) validateOwnedArtifacts() error {
 	if m.SupervisorImage != SupervisorImage || !filepath.IsAbs(m.GatewayBinary) || !validHash(m.GatewayBinaryHash) || !filepath.IsAbs(m.SupervisorBinary) || !validHash(m.SupervisorHash) || !filepath.IsAbs(m.ConfigPath) || !validHash(m.ConfigHash) || !filepath.IsAbs(m.EnvPath) || !validHash(m.EnvHash) || !filepath.IsAbs(m.DataDir) || !filepath.IsAbs(m.JWTDir) {
 		return errors.New("incomplete NOCA-owned gateway manifest")
 	}
-	if m.ServiceManager != "launchd" && m.ServiceManager != systemdUserManager && m.ServiceManager != "standalone" {
+	if m.ServiceManager != "launchd" && m.ServiceManager != systemdUserManager && m.ServiceManager != openrcUserManager && m.ServiceManager != "standalone" {
 		return errors.New("invalid managed gateway service manager")
 	}
 	if strings.TrimSpace(m.ServiceIdentity) == "" || !filepath.IsAbs(m.ServiceFile) {
@@ -527,6 +527,8 @@ func deterministicServiceIdentity(manager, rootHash string) string {
 		return managedServicePrefix + suffix
 	case systemdUserManager:
 		return linuxServicePrefix + suffix + ".service"
+	case openrcUserManager:
+		return linuxServicePrefix + suffix
 	case "standalone":
 		return linuxServicePrefix + suffix + ".standalone"
 	default:
@@ -538,7 +540,7 @@ func serviceDefinitionBase(manager, identity string) string {
 	switch manager {
 	case "launchd":
 		return identity + launchdPlistSuffix
-	case systemdUserManager:
+	case systemdUserManager, openrcUserManager:
 		return identity
 	case "standalone":
 		return identity + ".state"
@@ -972,7 +974,7 @@ func (m *Manager) planProvisioning(value Manifest) (provisioningPlan, error) {
 		Artifacts: []plannedGatewayArtifact{
 			{Path: planned.ConfigPath, Mode: 0o600, Hash: configHash, Data: configData},
 			{Path: planned.EnvPath, Mode: 0o600, Hash: envHash, Data: envData},
-			{Path: planned.ServiceFile, Mode: 0o600, Hash: serviceHash, Data: serviceData},
+			{Path: planned.ServiceFile, Mode: serviceDefinitionMode(planned.ServiceManager), Hash: serviceHash, Data: serviceData},
 		},
 	}, nil
 }
@@ -1130,6 +1132,9 @@ func (m *Manager) renderServiceDefinition(value Manifest) (Manifest, []byte, err
 		}
 		return value, data, nil
 	}
+	if m.linuxServiceManager() == openrcUserManager {
+		return m.renderOpenRCService(value, root)
+	}
 	value.ServiceManager = systemdUserManager
 	unit := deterministicServiceIdentity(value.ServiceManager, value.GatewayRootHash)
 	path := filepath.Join(root, unit)
@@ -1151,19 +1156,26 @@ func (m *Manager) renderServiceDefinition(value Manifest) (Manifest, []byte, err
 	return value, []byte(data), nil
 }
 
-func (m *Manager) credentialPreStart(value Manifest) (Manifest, string, error) {
+// recordCredentialCLI pins the CLI that prepares credentials before each start.
+func (m *Manager) recordCredentialCLI(value Manifest) (Manifest, error) {
+	if !credentialStorageEnabled(credentials.DefaultRoot()) || value.CredentialCLIPath != "" {
+		return value, nil
+	}
+	executable := m.executablePath
+	if executable == nil {
+		executable = os.Executable
+	}
 	var err error
+	value.CredentialCLIPath, err = executable()
+	return value, err
+}
+
+func (m *Manager) credentialPreStart(value Manifest) (Manifest, string, error) {
 	preStart := ""
 	if credentialStorageEnabled(credentials.DefaultRoot()) {
-		if value.CredentialCLIPath == "" {
-			executable := m.executablePath
-			if executable == nil {
-				executable = os.Executable
-			}
-			value.CredentialCLIPath, err = executable()
-			if err != nil {
-				return Manifest{}, "", err
-			}
+		var err error
+		if value, err = m.recordCredentialCLI(value); err != nil {
+			return Manifest{}, "", err
 		}
 		cli, err := quoteSystemdValue(value.CredentialCLIPath, true)
 		if err != nil {
@@ -1211,11 +1223,11 @@ func (m *Manager) writeService(v *Manifest) error {
 			return err
 		}
 	}
-	if err := m.writeArtifact(planned.ServiceFile, data, 0o600); err != nil {
+	if err := m.writeArtifact(planned.ServiceFile, data, serviceDefinitionMode(planned.ServiceManager)); err != nil {
 		return err
 	}
 	planned.ServiceFileHash = hashBytes(data)
-	if err := validatePlannedArtifact(plannedGatewayArtifact{Path: planned.ServiceFile, Mode: 0o600, Hash: planned.ServiceFileHash, Data: data}); err != nil {
+	if err := validatePlannedArtifact(plannedGatewayArtifact{Path: planned.ServiceFile, Mode: serviceDefinitionMode(planned.ServiceManager), Hash: planned.ServiceFileHash, Data: data}); err != nil {
 		return err
 	}
 	*v = planned
@@ -1516,6 +1528,8 @@ func (m *Manager) startService(ctx context.Context, v *Manifest, observed Servic
 		return m.startStandalone(v)
 	case systemdUserManager:
 		return m.startSystemdService(ctx, v, found, managedRoot, root)
+	case openrcUserManager:
+		return m.startOpenRCService(ctx, v, observed, found, managedRoot, root)
 	default:
 		return errors.New("unknown managed gateway service manager")
 	}
@@ -1788,6 +1802,8 @@ func managedServiceLink(v Manifest) (string, error) {
 		return filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", filepath.Base(v.ServiceFile)), nil
 	case systemdUserManager:
 		return filepath.Join(os.Getenv("HOME"), userConfigDirName, "systemd", "user", filepath.Base(v.ServiceFile)), nil
+	case openrcUserManager:
+		return openrcServiceLink(v.ServiceIdentity), nil
 	case "standalone":
 		return "", nil
 	default:

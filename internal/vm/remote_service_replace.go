@@ -28,7 +28,8 @@ func (i RemoteServiceInstaller) stopServicesForInstall(ctx context.Context, clie
 	if !isLinuxServicePlatform(platform) {
 		return false, nil
 	}
-	if !opts.SecureCredentials {
+	if !opts.SecureCredentials || i.openrc {
+		// stopLinuxServices stops the OpenRC service as well.
 		stages, err := i.replacementStages(ctx, client, platform, destination)
 		if err != nil {
 			return false, err

@@ -16,6 +16,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+
+	"github.com/NVIDIA/NOCA/internal/openrc"
 )
 
 const macOSPermissionsNotice = "macOS permissions required: enable Screen Recording and Accessibility for the installed computer_controller (computer-interaction-service in older packages) in System Settings > Privacy & Security, then restart services. Run as the logged-in desktop user with an unlocked Aqua session; install Chrome/Chromium."
@@ -87,6 +89,7 @@ func (w *vmAddWorkflow) initializeLocal() error {
 // observation and the platform's lifecycle lock protocol. Only transport changes.
 func (i RemoteServiceInstaller) withLocalTransport() RemoteServiceInstaller {
 	i.local = true
+	i.openrc = openrc.Available()
 	if i.RunCommand == nil {
 		i.RunCommand = runLocalServiceCommand
 	}

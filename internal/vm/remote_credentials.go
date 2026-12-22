@@ -63,6 +63,9 @@ func (i RemoteServiceInstaller) runCredentialInput(ctx context.Context, client s
 }
 
 func (i RemoteServiceInstaller) installSecureLinuxCredentials(ctx context.Context, client sshClient, opts InstallOptions, stage string) error {
+	if i.openrc {
+		return i.installOpenRCCredentials(ctx, client, opts, stage)
+	}
 	if !regexp.MustCompile(`^/opt/noca/services/[A-Za-z0-9][A-Za-z0-9._-]*$`).MatchString(stage) {
 		return errors.New("invalid secure service stage")
 	}
@@ -349,6 +352,9 @@ func (i RemoteServiceInstaller) withRuntimeToken(token string) RemoteServiceInst
 // controller's local credential backend. Partial/tampered secure installations
 // fail closed instead of being treated as legacy installations.
 func (i RemoteServiceInstaller) secureLinuxDeployment(ctx context.Context, client sshClient, stage string) (bool, error) {
+	if i.openrc {
+		return true, i.verifyOpenRCDefinition(stage)
+	}
 	unit := shellQuote(path.Join(stage, secureLinuxUnit(stage)))
 	installed := shellQuote(path.Join("/etc/systemd/system", secureLinuxUnit(stage)))
 	script := "if [ -s " + unit + " ]; then cmp -s -- " + unit + " " + installed + " && printf secure; else test ! -e " + shellQuote(path.Join(stage, "secure-launch.sh")) + " && test ! -e " + shellQuote(path.Join(stage, serviceTLSDirectoryName, "server-key.cred")) + "; fi"
@@ -378,6 +384,9 @@ func (i RemoteServiceInstaller) preflightSecureInstall(ctx context.Context, clie
 }
 
 func (i RemoteServiceInstaller) preflightSecureLinuxTarget(ctx context.Context, client sshClient) error {
+	if i.openrc {
+		return i.preflightOpenRC()
+	}
 	// Verify prerequisites without writing credentials, staging files or units.
 	script := `set -eu
 test -d /run/systemd/system

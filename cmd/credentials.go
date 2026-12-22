@@ -57,6 +57,9 @@ func init() {
 		path, _ := cmd.Flags().GetString("manifest")
 		return prepareGatewayCredentials(cmd.Context(), store(), path, false)
 	}})
+	command.AddCommand(&cobra.Command{Use: "prepare-services <key-file>", Short: "Restore the protected local controller TLS key before service start", Args: cobra.ExactArgs(1), Hidden: true, RunE: func(cmd *cobra.Command, args []string) error {
+		return vm.RestoreLocalServiceKey(cmd.Context(), store(), args[0])
+	}})
 	for _, child := range command.Commands() {
 		if child.Name() == "prepare-gateway" {
 			child.Flags().String("manifest", "", "Owned gateway manifest path")

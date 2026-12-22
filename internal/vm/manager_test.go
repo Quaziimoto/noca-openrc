@@ -14,10 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NVIDIA/NOCA/internal/openrc"
 	"github.com/NVIDIA/NOCA/internal/strutil"
 )
 
 func TestMain(m *testing.M) {
+	openrc.Available = func() bool { return false } // tests choose the init system
 	home, err := os.MkdirTemp("", "noca-vm-tests-")
 	if err != nil {
 		panic(err)

@@ -1490,6 +1490,7 @@ func TestSandboxLinkDelegatesToLinker(t *testing.T) {
 }
 
 func TestSandboxUnlinkDelegatesToLinker(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	oldLinkerFactory := newSandboxLinker
 	defer func() { newSandboxLinker = oldLinkerFactory }()
 
@@ -1510,6 +1511,20 @@ func TestSandboxUnlinkDelegatesToLinker(t *testing.T) {
 	}
 	if output := stdout.String(); !strings.Contains(output, "Unlinked sandbox sbx_123 from VM vm-alpha (10.0.0.10)") {
 		t.Fatalf("stdout = %q", output)
+	}
+}
+
+func TestSandboxUnlinkWaitsForGatewayMutation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	linker := &fakeSandboxLinker{}
+	err := withGatewayMutation(t.Context(), func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		_, err := unlinkSandboxWithGatewayLock(ctx, linker, "sbx_123")
+		return err
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || linker.gotUnlink != "" {
+		t.Fatalf("unlink ran while the gateway lock was held: sandbox %q, error %v", linker.gotUnlink, err)
 	}
 }
 

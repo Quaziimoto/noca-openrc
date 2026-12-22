@@ -47,7 +47,7 @@ func TestCodexLinkAndUnlinkUseSharedServicesConfig(t *testing.T) {
 	runtime := &fakeRuntime{runResult: openshell.Result{Stdout: "base_host = \"10.0.0.20\"\nbase_host = \"services-vm\""}}
 	linker := NewLinker(store, vm.NewFileStore(filepath.Join(t.TempDir(), "vms.yaml")), runtime)
 	record := vm.Record{ID: "vm", Address: "10.0.0.20", ServiceTransport: vm.ServiceTransportHTTPS, ServiceAuthToken: "token"}
-	if err := linker.setSandboxVMToolServers(t.Context(), runtime, "codex", record); err != nil {
+	if err := linker.setSandboxVMToolServers(t.Context(), runtime, Record{ID: "codex"}, record); err != nil {
 		t.Fatal(err)
 	}
 	// Use the VM's configured header, including its default, as linking does.
@@ -56,7 +56,7 @@ func TestCodexLinkAndUnlinkUseSharedServicesConfig(t *testing.T) {
 	if !strings.Contains(strings.Join(runtime.runArgs[1], " "), want) {
 		t.Fatal("Codex link did not use shared services config with TLS/auth")
 	}
-	if err := linker.setSandboxToolServers(t.Context(), runtime, "codex", "services-vm", "", ""); err != nil {
+	if err := linker.setSandboxToolServers(t.Context(), runtime, Record{ID: "codex"}, "services-vm", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	want = sandboxcfg.BuildNativeServicesRewriteScript("services-vm", "", "", "")
