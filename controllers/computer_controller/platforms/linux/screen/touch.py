@@ -198,12 +198,18 @@ class EvdevWatcher:
             names = [entry for entry in os.listdir(self._devices) if entry.startswith("event")]
         except OSError:
             return {}
+        # The guard's thread comes here as well as the one that reads.
         for name in names:
-            if name not in self._kinds:
-                self._kinds[name] = DeviceKind.of(self._sysfs / name / "device/capabilities")
-            found[name] = self._kinds[name]
+            kind = self._kinds.get(name)
+            if kind is None:
+                kind = DeviceKind.of(self._sysfs / name / "device/capabilities")
+                # Only a watched device tells when it goes. Another may take the
+                # name of an unwatched one unnoticed, so that is asked each time.
+                if kind.watched:
+                    self._kinds[name] = kind
+            found[name] = kind
         for name in set(self._kinds) - set(names):
-            del self._kinds[name]
+            self._kinds.pop(name, None)
         return found
 
     def start(self) -> None:

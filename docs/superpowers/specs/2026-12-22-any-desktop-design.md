@@ -114,6 +114,19 @@ control. Without a mascot, voice still works and says so.
 - Hyprland with `enforce_permissions` asks before capture. KDE needs GStreamer with its PipeWire plugin.
 - **Not supported, with a clear message:** GNOME, COSMIC, Weston, and any compositor without the needed protocols.
 
+### What the tests changed
+
+The table above is the plan. `docs/openrc.md` has the result. The differences:
+
+- niri never tells where the pointer is. Sway tells it only until the next picture. On KDE KWin is asked, not the video.
+- Characters outside the layout work on X11. On KDE they are refused.
+- On Sway and labwc an unknown locker is noticed about two seconds late, because the frame is no longer drawn.
+  Hyprland and niri keep drawing it, so there it proves nothing.
+- niri's lock state needs elogind. Without it, only known lockers are noticed, and `check` says so.
+- KDE's stop shortcut is `Mod+Ctrl+Backspace`: Plasma does use `Mod+Ctrl+Escape` to kill a window.
+- driftwm was tested in a container as well, nested in another compositor.
+- river and Wayfire were not tested.
+
 ## Choosing the backend
 
 A probe in the controller's Python, used by the Go CLI:

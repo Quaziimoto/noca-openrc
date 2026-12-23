@@ -541,6 +541,23 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(found["!"], (2, ("shift",)))
 
 
+class ReplacedDeviceTests(unittest.TestCase):
+    def test_a_keyboard_that_takes_the_name_of_an_unwatched_device_is_seen(self):
+        with tempfile.TemporaryDirectory() as folder:
+            devices, sysfs = Path(folder, "dev"), Path(folder, "sys")
+            kinds = sysfs / "event0/device/capabilities"
+            devices.mkdir()
+            kinds.mkdir(parents=True)
+            (devices / "event0").touch()
+            for name in ("key", "rel", "abs"):
+                (kinds / name).write_text("0\n")
+            hand = Hand(pause=lambda reason: None, resume=lambda: None, stop=lambda reason: None)
+            watcher = EvdevWatcher(hand, lambda reason: None, devices=devices, sysfs=sysfs)
+            self.assertFalse(watcher._present()["event0"].watched)
+            (kinds / "key").write_text("20080002\n")
+            self.assertTrue(watcher._present()["event0"].keyboard)
+
+
 class PortalInputTests(unittest.TestCase):
     def setUp(self):
         self.sent, self.up = [], True
