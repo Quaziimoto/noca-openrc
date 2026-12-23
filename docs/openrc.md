@@ -95,3 +95,41 @@ your files. The packaged controllers listen on every interface on ports 8000 to
 8002, protected by TLS and a bearer token; block those ports in your firewall.
 
 Pass `--host 172.17.0.1` so sandboxes reach the target over Docker's bridge.
+
+## Your own screen
+
+A local target can use your real [driftwm](https://github.com/malbiruk/driftwm)
+session instead of its private desktop. This is off until you turn it on, and it is
+off again after a reboot.
+
+You need a driftwm with the `remote-input` command, which is not in a release yet, and
+the controller from this repository. NVIDIA's package has no Wayland support.
+
+```sh
+./scripts/install-screen.sh      # once, and again after each `git pull`
+noca vm screen on laptop
+noca vm screen off laptop        # back to the private desktop
+noca vm screen status laptop
+```
+
+| | |
+| --- | --- |
+| Orange frame round the screen | The agent sees your screen and can use the mouse and keyboard |
+| You touch the mouse or keyboard | It pauses, and the frame turns gray |
+| `Mod+Ctrl+R` | It goes on |
+| `Mod+Ctrl+Escape`, or locking the screen | It stops, and can no longer see the screen |
+
+After a stop, `driftwm msg remote-input start` gives control again. The agent gets
+`paused_by_user` or `remote_input_off` as the reason when it is refused.
+
+What to know before you use it:
+
+- **The agent sees everything on every monitor** while the frame is there, also when gray.
+- **Pausing guards against accidents, not against a hostile agent.** The terminal service
+  runs as your user, so it can start `driftwm msg remote-input resume` itself. The
+  terminal and the browser that NOCA opens don't stop when you pause.
+- Only one desktop at a time: both use ports 8000 to 8002.
+- `/accessibility/snapshot` is unavailable. It presses buttons inside programs directly,
+  which a pause could not stop. The agent works from screenshots.
+- Typing needs a focused window, so it can't type into a launcher or panel.
+- With monitors of different scales, pictures of the smaller-scale ones are enlarged.

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Runs the NOCA controllers in their own X11 desktop, shown as one window in the
-# user's Wayland session. OpenRC's supervise-daemon supervises this script: it
+# user's Wayland session, or in that session itself after `noca vm screen on`. OpenRC's supervise-daemon supervises this script: it
 # stays in the foreground, exits when any part dies, and takes everything with it.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -25,6 +25,52 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 0' TERM INT
+
+# Exit, and so restart everything, when any of these processes dies.
+supervise() {
+  while sleep 2 & wait $!; do
+    for pid in "$@"; do
+      kill -0 "$pid" 2>/dev/null || { echo "Process $pid exited; restarting" >&2; exit 1; }
+    done
+  done
+}
+
+if [ -z "${BROWSER_EXECUTABLE_PATH:-}" ] && [ -x "$HOME/.noca-browsers/chrome-linux64/chrome" ]; then
+  export BROWSER_EXECUTABLE_PATH="$HOME/.noca-browsers/chrome-linux64/chrome"
+fi
+
+# run_executables.sh is not used here: it opens the X display to every local user.
+share_screen() {
+  local python browser_port=35427
+  python=$(readlink -f ./screen_controller)
+  : "${WAYLAND_DISPLAY:?the Wayland session is not running}"
+  mkdir -p logs
+  export XDG_SESSION_TYPE=wayland NOCA_SERVICE_CREDENTIAL_FORMAT=sha256-v1
+  export NOCA_SERVICE_TLS_KEY_FILE="${CREDENTIALS_DIRECTORY:?}/noca-tls-key"
+  export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
+  unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
+
+  export NOCA_BROWSER_ROOT="$HOME/.noca-browsers"
+  export BROWSER_USER_DATA_DIR="$NOCA_BROWSER_ROOT/profile/default"
+  export BROWSER_CDP_LAUNCHER="$PWD/launch-persistent-chromium.sh"
+  export BROWSER_CDP_URL="http://127.0.0.1:$browser_port"
+  "$BROWSER_CDP_LAUNCHER" --remote-debugging-address=127.0.0.1 \
+    --remote-debugging-port="$browser_port" about:blank > logs/chromium.log 2>&1 &
+  for _ in {1..60}; do
+    curl -fsS "$BROWSER_CDP_URL/json/version" >/dev/null 2>&1 && break
+    sleep 0.5
+  done
+
+  "$PWD/browser_controller" > logs/browser_controller.log 2>&1 &
+  local browser=$!
+  "$PWD/terminal_controller" > logs/terminal_controller.log 2>&1 &
+  local terminal=$!
+  local source=${python%/python/bin/*}/source
+  NOCA_SCREEN_BACKEND=driftwm COMPUTER_INTERACTION_PORT=8000 PYTHONPATH="$source" \
+    "$python" "$source/computer_controller/run_server.py" > logs/computer_controller.log 2>&1 &
+  supervise "$browser" "$terminal" $!
+}
+if [ -x ./screen_controller ]; then share_screen; exit 1; fi
 
 # Only clients holding this cookie can see or control the desktop.
 cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -54,16 +100,8 @@ done
 "$manager" &
 window_manager=$!
 
-if [ -z "${BROWSER_EXECUTABLE_PATH:-}" ] && [ -x "$HOME/.noca-browsers/chrome-linux64/chrome" ]; then
-  export BROWSER_EXECUTABLE_PATH="$HOME/.noca-browsers/chrome-linux64/chrome"
-fi
-
 bash ./run_executables.sh &
 wait $!
 
 controllers=$(cat logs/{computer,browser,terminal}_controller.pid)
-while sleep 2 & wait $!; do
-  for pid in $xserver $bus $window_manager $controllers; do
-    kill -0 "$pid" 2>/dev/null || { echo "Process $pid exited; restarting the desktop" >&2; exit 1; }
-  done
-done
+supervise $xserver $bus $window_manager $controllers

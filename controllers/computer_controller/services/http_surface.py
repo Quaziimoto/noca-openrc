@@ -412,6 +412,7 @@ class Phase1HttpApplicationService:
         cancellation,
     ) -> frozenset[str]:
         refreshed: set[str] = set()
+        unavailable = "unavailable"
         pid = None if isinstance(query.pid, UnsetType) else query.pid
         authoritative = pid is None and query.include_transient
         if self._visual_adapter is not None and self._visual_provider is not None:
@@ -437,6 +438,9 @@ class Phase1HttpApplicationService:
                     "Visual root discovery failed: provider=%s error=%s: %s",
                     self._visual_provider, type(exc).__name__, getattr(exc, "reason", exc),
                 )
+                if self._semantic_worker is None and hasattr(exc, "reason"):
+                    # The user's own screen: say that they turned sharing off.
+                    unavailable = f"{self._visual_provider}:{exc.reason}"
             else:
                 self._roots.reconcile_provider_result(
                     result,
@@ -492,7 +496,7 @@ class Phase1HttpApplicationService:
                 )
                 refreshed.add(self._semantic_provider)
         if not refreshed:
-            raise HttpCapabilityUnavailable("root_discovery", "unavailable")
+            raise HttpCapabilityUnavailable("root_discovery", unavailable)
         return frozenset(refreshed)
 
     def _semantic_root(

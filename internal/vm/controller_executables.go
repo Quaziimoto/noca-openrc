@@ -12,6 +12,8 @@ const posixControllerExecutableResolver = `controller_executable() {
     browser-use-service) candidate=browser_controller ;;
     terminal-use-service) candidate=terminal_controller ;;
   esac
+  # This link resolves only while the user's own screen is shared.
+  if [ "$candidate" = computer_controller ] && [ -f "$stage/screen_controller" ]; then candidate=screen_controller; fi
   if [ -f "$stage/$candidate" ]; then printf '%s' "$candidate"
   else printf '%s' "$1"
   fi
