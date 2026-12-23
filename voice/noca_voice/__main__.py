@@ -185,7 +185,14 @@ def main() -> None:
     if options.command == "bridge":
         bridge(options.address)
     else:
-        run(options)
+        # `noca voice on` looks for this line.
+        try:
+            run(options)
+        except SystemExit as error:
+            if error.code:
+                sys.exit(f"noca-voice failed: {error.code}")
+        except Exception as error:
+            sys.exit(f"noca-voice failed: {error or type(error).__name__}")
 
 
 if __name__ == "__main__":

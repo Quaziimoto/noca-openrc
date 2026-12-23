@@ -143,3 +143,41 @@ What to know before you use it:
   which a pause could not stop. The agent works from screenshots.
 - Typing needs a focused window, so it can't type into a launcher or panel.
 - With monitors of different scales, pictures of the smaller-scale ones are enlarged.
+
+## Voice
+
+With your own screen set up as above, you can ask for things aloud. You also need
+[Claude Code](https://claude.com/claude-code), logged in, and a Lite sandbox linked to the
+target.
+
+```sh
+./scripts/install-voice.sh       # once, and again after each `git pull`; about 1 GB
+noca voice on laptop             # also turns on `noca vm screen`
+noca voice off laptop            # and returns to the private desktop
+```
+
+Say "Hey Noca, open my browser and look up the weather". A label in the corner shows what it
+heard and what it is doing. It answers aloud.
+
+- **The phrase alone gives control of your screen**, whoever says it: a video can too. The
+  frame turns orange, and control ends with the task. It does nothing while the screen is
+  locked.
+- "Hey Noca, stop" or `Mod+Ctrl+Escape` ends a task. Touching the mouse or keyboard pauses it,
+  and only `Mod+Ctrl+R` continues.
+- It asks before it sends, buys or deletes, and only a clear "yes" within 20 seconds counts. This is
+  an instruction to Claude, not a lock.
+- `--name "Hey Computer"` changes the phrase. A longer one works better in a noisy room.
+- Voice is off after a reboot. Only English is supported.
+
+**What leaves your computer:** the text of your requests and answers, and pictures of your
+screen, go to Claude under your account. Sound does not: it is recognised here and never
+saved. The conversation is not stored on disk. Claude gets NOCA's screen and browser
+actions and nothing else: no terminal service, commands or files.
+
+**How well it hears:** on 300 generated calls it heard 92% in a quiet room. Loud
+background speech hides most calls. It was not set off by 400 similar phrases or by two hours
+of recorded speech.
+
+The speech models are downloaded, not part of this repository: sherpa-onnx keyword
+spotting (Apache 2.0), NVIDIA Parakeet TDT 0.6B v2 (CC BY 4.0), Silero VAD (MIT) and the Piper
+voice LibriTTS-R (CC BY 4.0). sherpa-onnx's packages include eSpeak NG (GPL 3).
