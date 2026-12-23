@@ -44,6 +44,12 @@ done
 echo "Installing the controller..."
 "$uv" pip install --quiet --python "$tmp_dir/python/bin/python$python_version" \
 	--break-system-packages -r "$source_dir/computer_controller/requirements-screen.txt"
+# pyautogui brings python3-xlib, an old copy that writes to the same folder. Whichever
+# is installed last wins, and the old one fails without an ~/.Xauthority file.
+"$uv" pip install --quiet --python "$tmp_dir/python/bin/python$python_version" \
+	--break-system-packages --no-deps --reinstall-package python-xlib python-xlib==0.33
+"$tmp_dir/python/bin/python$python_version" -c 'from Xlib.support.unix_connect import SUPPORTED_PROTOCOLS' ||
+	fail "the wrong Xlib was installed"
 mkdir "$tmp_dir/source"
 cp -R "$source_dir/computer_controller" "$source_dir/service_transport.py" "$tmp_dir/source/"
 rm -rf "$tmp_dir/source/computer_controller/tests" "$tmp_dir/uv" "$tmp_dir/pythons"

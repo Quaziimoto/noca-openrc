@@ -88,3 +88,31 @@ func TestSaveSession(t *testing.T) {
 		t.Fatalf("a caller without a session erased it: %q", data)
 	}
 }
+
+func TestSaveSessionForgetsAnEarlierWaylandSession(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", directory)
+	saved := func(name string) string {
+		content, _ := os.ReadFile(filepath.Join(directory, sessionDirectory, name))
+		return string(content)
+	}
+	save := func(wayland, display, kind string) {
+		t.Helper()
+		t.Setenv("WAYLAND_DISPLAY", wayland)
+		t.Setenv("DISPLAY", display)
+		t.Setenv("XDG_SESSION_TYPE", kind)
+		if err := SaveSession(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("wayland-1", ":0", "wayland")
+	// Outside a session nothing is forgotten.
+	save("", "", "tty")
+	if saved("WAYLAND_DISPLAY") != "wayland-1" {
+		t.Fatal("the Wayland session was forgotten")
+	}
+	save("", ":1", "x11")
+	if saved("WAYLAND_DISPLAY") != "" || saved("DISPLAY") != ":1" {
+		t.Fatalf("saved %q and %q", saved("WAYLAND_DISPLAY"), saved("DISPLAY"))
+	}
+}

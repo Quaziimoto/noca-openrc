@@ -6,8 +6,8 @@
 > It is not affiliated with or supported by NVIDIA. To install it, see
 > [OpenRC support](docs/openrc.md).
 >
-> The fork also adds **voice control** on your own [driftwm](https://github.com/malbiruk/driftwm) screen, described
-> next. The rest of this page is NVIDIA's.
+> The fork also adds **voice control** on your own screen, described next. It works on
+> [several desktops](docs/openrc.md#which-desktops-work). The rest of this page is NVIDIA's.
 
 ## Hey Noca: voice control (this fork only)
 

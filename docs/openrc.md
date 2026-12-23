@@ -14,7 +14,7 @@ run time; systemd and macOS hosts are unaffected.
 at login the keyring and Docker are usually not ready yet. Start them with
 `noca gateway start` and `noca vm services start <name>`.
 
-OpenRC removes the session bus and Wayland addresses from service environments.
+OpenRC removes the session bus and display addresses from service environments.
 NOCA saves them in `$XDG_RUNTIME_DIR/noca-session` before each start.
 
 ## Install
@@ -25,7 +25,8 @@ You need:
 - Go 1.26.12 or newer, Git and curl, to build and install.
 - Docker, running, and usable without root. `docker ps` must work as your user.
 - A credential store: an unlocked Secret Service keyring, such as GNOME Keyring.
-- For the local target: a Wayland session, Xwayland, xauth, D-Bus, lsof, a small
+- For the local target: a Wayland session with Xwayland, or an X11 session with
+  Xephyr; also xauth, D-Bus, lsof, a small
   window manager such as openbox, a screenshot tool such as scrot, and Chrome or
   Chromium.
 
@@ -47,7 +48,7 @@ OpenRC support.
 The local target's ports are open to your network. Block them first, for example
 with [noca-guard](https://github.com/Quaziimoto/noca-guard).
 
-Run these in a terminal inside your Wayland session. The names `laptop` and
+Run these in a terminal inside your desktop session. The names `laptop` and
 `demo` are examples.
 
 ```sh
@@ -98,25 +99,13 @@ Pass `--host 172.17.0.1` so sandboxes reach the target over Docker's bridge.
 
 ## Your own screen
 
-A local target can use your real [driftwm](https://github.com/malbiruk/driftwm)
-session instead of its private desktop. This is off until you turn it on, and it is
-off again after a reboot.
-
-You need a driftwm with the `remote-input` command and the controller from this
-repository. The command is only in the `remote-input` branch of
-[this fork](https://github.com/Quaziimoto/driftwm/tree/remote-input), based on driftwm
-0.24.0. Install [driftwm's build dependencies](https://github.com/malbiruk/driftwm/blob/main/docs/install.md)
-first, then log out and back in after:
-
-```sh
-git clone -b remote-input https://github.com/Quaziimoto/driftwm.git
-cd driftwm && cargo build --release && sudo make install
-```
-
-NVIDIA's controller package has no Wayland support, so this repository installs its own:
+A local target can use your real session instead of its private desktop. This is off
+until you turn it on, and it is off again after a reboot. NVIDIA's controller package
+cannot do this, so this repository installs its own:
 
 ```sh
 ./scripts/install-screen.sh      # once, and again after each `git pull`
+noca vm screen check laptop      # does it work here, and what does not? Changes nothing
 noca vm screen on laptop
 noca vm screen off laptop        # back to the private desktop
 noca vm screen status laptop
@@ -126,18 +115,64 @@ noca vm screen status laptop
 | --- | --- |
 | Orange frame round the screen | The agent sees your screen and can use the mouse and keyboard |
 | You touch the mouse or keyboard | It pauses, and the frame turns gray |
-| `Mod+Ctrl+R` | It goes on |
-| `Mod+Ctrl+Escape`, or locking the screen | It stops, and can no longer see the screen |
+| `Mod+Ctrl+R` | It goes on, once you release the keys |
+| `Mod+Ctrl+Escape` (Plasma: `Mod+Ctrl+Backspace`), or locking the screen | It stops, and can no longer see the screen |
 
-After a stop, `driftwm msg remote-input start` gives control again. The agent gets
-`paused_by_user` or `remote_input_off` as the reason when it is refused.
+Mod is the Super or Windows key. On driftwm it is the Mod key of your configuration.
+The agent gets `paused_by_user` or `remote_input_off` as the reason when it is refused.
 
-What to know before you use it:
+### Which desktops work
+
+NOCA finds out which desktop runs. If it cannot see the screen, act, draw the frame, notice your
+hand or notice the lock screen, it refuses and says what is missing.
+
+| | driftwm | Sway | Hyprland | niri | labwc and similar | X11 | KDE Plasma 6 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Pictures, mouse, keyboard | yes | yes | yes | yes | yes | yes | yes, asks you once |
+| Characters outside your layout | yes | yes | yes | yes | yes | yes | **no**, refused |
+| Window list and focus | yes | yes | yes | yes | yes | yes | yes |
+| Window positions | yes | yes | yes | **floating only** | **no** | yes | yes |
+| Pointer position | yes | **sometimes** | yes | **no** | yes | yes | yes |
+| Who enforces a pause | driftwm | NOCA | NOCA | NOCA | NOCA | NOCA | NOCA |
+| Notices the lock screen | always | known lockers, others 2 s late | always | always, with elogind | known lockers, others 2 s late | **known lockers only** | always |
+| Hides the two shortcuts from programs | yes | no | no | no | no | no | no |
+| Tried on, in containers | 0.24.0 | 1.12 | 0.57 | 26.04 | labwc 0.20 | i3, openbox, xfwm4 | 6.8 |
+
+- **"Labwc and similar"** means a compositor with the wlroots protocols for screen capture, virtual
+  input, layers and window lists. Wayfire and river should work, but have not been tried.
+- **Not supported:** GNOME, COSMIC and Weston. They do not let NOCA guard the screen.
+- What is unknown is reported as unknown, never guessed. The agent then works from the picture.
+- Known lockers are the usual ones, such as swaylock, gtklock, hyprlock, i3lock and xsecurelock. On
+  X11, stop NOCA yourself before you leave if you use another one, or if something locks by itself.
+
+driftwm needs the `remote-input` command, which is only in the `remote-input` branch of
+[this fork](https://github.com/Quaziimoto/driftwm/tree/remote-input), based on driftwm 0.24.0. Install
+[driftwm's build dependencies](https://github.com/malbiruk/driftwm/blob/main/docs/install.md) first, then
+log out and back in after:
+
+```sh
+git clone -b remote-input https://github.com/Quaziimoto/driftwm.git
+cd driftwm && cargo build --release && sudo make install
+```
+
+The other Wayland desktops need permission to read `/dev/input`, or NOCA could not notice your
+hand. Members of the `input` group have it. Think before you join: then **every program you run can read
+every key you press**, passwords too. NOCA does not change this for you. X11 needs no permission,
+because there every program can do that already. NOCA compares keys with the two shortcuts and forgets them.
+
+Plasma needs `xdg-desktop-portal-kde`, PipeWire, and GStreamer with its PipeWire plugin. The first
+time, Plasma asks which monitors to share and whether NOCA may use the mouse and keyboard. It
+remembers the answer until you remove it in the system settings.
+
+### What to know before you use it
 
 - **The agent sees everything on every monitor** while the frame is there, also when gray.
 - **Pausing guards against accidents, not against a hostile agent.** The terminal service
-  runs as your user, so it can start `driftwm msg remote-input resume` itself. The
-  terminal and the browser that NOCA opens don't stop when you pause.
+  runs as your user, so it can give itself control again. The terminal and the browser that
+  NOCA opens don't stop when you pause.
+- **On all desktops but driftwm the pause is a little weaker.** NOCA itself stops acting, a few
+  thousandths of a second after your touch. A last key or click can still land. If NOCA's guard
+  (`noca-control`) dies, the agent can do nothing, and the services start again with control off.
 - Only one desktop at a time: both use ports 8000 to 8002.
 - `/accessibility/snapshot` is unavailable. It presses buttons inside programs directly,
   which a pause could not stop. The agent works from screenshots.
@@ -167,7 +202,7 @@ after a finished sentence, or four after one that breaks off ("open my..."). "St
 - **The phrase alone gives control of your screen**, whoever says it: a video can too. The
   frame turns orange, and control ends with the task. It does nothing while the screen is
   locked.
-- "Hey Noca, stop" or `Mod+Ctrl+Escape` ends a task. Touching the mouse or keyboard pauses it,
+- "Hey Noca, stop" or the stop shortcut ends a task. Touching the mouse or keyboard pauses it,
   and only `Mod+Ctrl+R` continues.
 - It asks before it sends, buys or deletes, and only a clear "yes" within 20 seconds counts. This is
   an instruction to Claude, not a lock.

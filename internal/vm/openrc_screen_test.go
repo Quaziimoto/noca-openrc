@@ -231,9 +231,13 @@ func TestScreenOnSaysWhatIsMissingBeforeChangingAnything(t *testing.T) {
 
 func TestOpenRCScreenModeNeverOpensTheUsersDisplay(t *testing.T) {
 	_, mode, found := strings.Cut(openrcDesktopScript, "share_screen() {")
-	mode, _, ended := strings.Cut(mode, "\n}\n")
+	mode, private, ended := strings.Cut(mode, "\n}\n")
 	if !found || !ended {
 		t.Fatal("the launcher has no screen mode")
+	}
+	// The private desktop must not learn where the user's own session is.
+	if strings.Contains(private, screenSessionName) {
+		t.Error("the private desktop reads the addresses of the user's session")
 	}
 	for _, forbidden := range []string{"xhost", "bash ./run_executables.sh", "Xwayland"} {
 		if strings.Contains(mode, forbidden) {
