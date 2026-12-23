@@ -576,6 +576,17 @@ func (r *Runtime) RunWithInput(ctx context.Context, input io.Reader, args ...str
 
 // RunWithEnv executes the pinned CLI with narrowly scoped environment
 // overrides, used when importing an existing local mTLS bundle.
+// Stream connects a long-running command to the caller's own pipes.
+func (r *Runtime) Stream(ctx context.Context, input io.Reader, output, diagnostics io.Writer, args ...string) error {
+	binary, err := r.EnsureBinary(ctx)
+	if err != nil {
+		return err
+	}
+	command := exec.CommandContext(ctx, binary, args...)
+	command.Stdin, command.Stdout, command.Stderr = input, output, diagnostics
+	return command.Run()
+}
+
 func (r *Runtime) RunWithEnv(ctx context.Context, env map[string]string, args ...string) (Result, error) {
 	binaryPath, err := r.EnsureBinary(ctx)
 	if err != nil {

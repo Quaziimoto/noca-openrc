@@ -90,6 +90,21 @@ func (r *ScopedRuntime) RunWithInput(ctx context.Context, input io.Reader, args 
 	return runtime.RunWithInput(ctx, input, scoped...)
 }
 
+// Stream keeps a long-running command bound to the same gateway and workspace.
+func (r *ScopedRuntime) Stream(ctx context.Context, input io.Reader, output, diagnostics io.Writer, args ...string) error {
+	scoped, err := r.bindArgs(args)
+	if err != nil {
+		return err
+	}
+	runtime, ok := r.base.(interface {
+		Stream(context.Context, io.Reader, io.Writer, io.Writer, ...string) error
+	})
+	if !ok {
+		return errors.New("managed OpenShell runtime cannot keep a command open")
+	}
+	return runtime.Stream(ctx, input, output, diagnostics, scoped...)
+}
+
 // RunQuiet preserves gateway/workspace binding while capturing polling output.
 func (r *ScopedRuntime) RunQuiet(ctx context.Context, args ...string) (openshell.Result, error) {
 	scoped, err := r.bindArgs(args)
@@ -259,6 +274,10 @@ func (r *BoundRuntime) Run(ctx context.Context, args ...string) (openshell.Resul
 
 func (r *BoundRuntime) RunWithInput(ctx context.Context, input io.Reader, args ...string) (openshell.Result, error) {
 	return r.scoped.RunWithInput(ctx, input, args...)
+}
+
+func (r *BoundRuntime) Stream(ctx context.Context, input io.Reader, output, diagnostics io.Writer, args ...string) error {
+	return r.scoped.Stream(ctx, input, output, diagnostics, args...)
 }
 
 func (r *BoundRuntime) RunQuiet(ctx context.Context, args ...string) (openshell.Result, error) {

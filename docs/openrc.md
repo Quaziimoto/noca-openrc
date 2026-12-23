@@ -157,7 +157,7 @@ noca voice off laptop            # and returns to the private desktop
 ```
 
 Say "Hey Noca, open my browser and look up the weather". A label in the corner shows what it
-heard and what it is doing. It answers aloud.
+heard and what it is doing. It says the answer aloud, and the label shows any details.
 
 - **The phrase alone gives control of your screen**, whoever says it: a video can too. The
   frame turns orange, and control ends with the task. It does nothing while the screen is
@@ -170,9 +170,10 @@ heard and what it is doing. It answers aloud.
 - Voice is off after a reboot. Only English is supported.
 
 **What leaves your computer:** the text of your requests and answers, and pictures of your
-screen, go to Claude under your account. Sound does not: it is recognised here and never
-saved. The conversation is not stored on disk. Claude gets NOCA's screen and browser
-actions and nothing else: no terminal service, commands or files.
+screen, go to Claude under your account, and Claude searches the web when a question needs it. Sound does
+not leave: it is recognised here and never saved. The conversation is not stored on disk.
+Claude gets NOCA's screen and browser actions and web search, and nothing else: no
+terminal service, commands or files.
 
 **How well it hears:** on 300 generated calls it heard 92% in a quiet room. Loud
 background speech hides most calls. It was not set off by 400 similar phrases or by two hours

@@ -107,7 +107,7 @@ class Voice:
     def say(self, text: str) -> None:
         """Speak, and return when finished or silenced."""
         turn = self._turn
-        audio = self._tts.generate(text[:600], sid=0, speed=1.05)
+        audio = self._tts.generate(text[:1200], sid=0, speed=1.05)
         if turn == self._turn:
             self._play(np.array(audio.samples, dtype=np.float32), audio.sample_rate, turn)
 
@@ -132,7 +132,7 @@ class Voice:
                 stdin=subprocess.PIPE, stderr=subprocess.DEVNULL,
             )  # fmt: skip
         try:
-            process.communicate(samples.tobytes(), timeout=60)
+            process.communicate(samples.tobytes(), timeout=180)
         except (BrokenPipeError, subprocess.TimeoutExpired):
             process.kill()
 

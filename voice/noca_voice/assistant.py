@@ -4,6 +4,7 @@
 """Joins listening, control, Claude and the label. Holds no device or model itself."""
 
 import queue
+import re
 import threading
 from collections.abc import Callable
 
@@ -12,6 +13,15 @@ from .listener import Listener
 from .wake import WakePhrase, is_stop, is_yes
 
 ANSWER_SECONDS = 20.0
+READING_SPEED = 18.0  # characters a second
+
+
+def spoken_and_shown(reply: str) -> tuple[str, str]:
+    """The first paragraph is spoken. Markdown is removed from both parts."""
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", reply.strip())
+    text = re.sub(r"[*_`#]+", "", text)
+    first = re.split(r"\n\s*\n", text, maxsplit=1)[0]
+    return " ".join(first.split()), text
 
 
 class Assistant:
@@ -23,6 +33,7 @@ class Assistant:
         self._speech: queue.Queue = queue.Queue()
         self._paused = False
         self._request = ""
+        self._replies = 0
         threading.Thread(target=self._speak, daemon=True).start()
         self.idle()
 
@@ -49,6 +60,7 @@ class Assistant:
         if kind == "answer":
             self._resolve(text)
         elif kind == "wake":
+            self._replies += 1  # An older reply may no longer clear the label.
             self._voice.silence()
             self._voice.chime()
             self._label.show("heard", "Listening...")
@@ -102,9 +114,25 @@ class Assistant:
         if not self._control.end():
             return
         self._resolve(None)
-        reply = text.strip() if ok and text.strip() else "Done." if ok else "Sorry, that did not work."
-        self._label.show("heard" if ok else "paused", "Finished" if ok else "Problem", reply)
-        self.say(reply, self._back)
+        spoken, shown = spoken_and_shown(text) if ok and text.strip() else ("Done.",) * 2 if ok else ("Sorry, that did not work.",) * 2
+        self._label.show("heard" if ok else "paused", "Finished" if ok else "Problem", shown)
+        self._replies += 1
+        number = self._replies
+        # Leave time to read what is not spoken.
+        left = min(60.0, max(0, len(shown) - len(spoken)) / READING_SPEED)
+        self.say(spoken, lambda: self._after_reply(number, left))
+
+    def _after_reply(self, number: int, seconds: float) -> None:
+        def back() -> None:
+            if number == self._replies and not self._control.working:
+                self.idle()
+
+        if seconds <= 0:
+            back()
+            return
+        timer = threading.Timer(seconds, back)
+        timer.daemon = True
+        timer.start()
 
     def watch(self) -> None:
         """Called twice a second: follow what the user does in driftwm."""

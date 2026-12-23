@@ -27,6 +27,8 @@ class Noca:
 
     def __init__(self, vm: str) -> None:
         self._noca = os.environ.get("NOCA_BIN", "noca")
+        self._lock = threading.Lock()
+        self._stream: subprocess.Popen | None = None
         listed = json.loads(self._run("sandbox", "list", "-o", "json"))["sandboxes"]
         names = [item["name"] for item in listed if item.get("linked_vm") == vm and item.get("interface") == "lite" and item.get("state") == "ready"]
         if not names:
@@ -44,9 +46,49 @@ class Noca:
             raise RuntimeError((done.stderr or done.stdout).strip()[-600:])
         return done.stdout
 
+    def _ask(self, request: dict) -> dict:
+        with self._lock:
+            if self._stream is None or self._stream.poll() is not None:
+                self._stream = subprocess.Popen(
+                    [self._noca, "task", "stream", self._sandbox],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                )  # fmt: skip
+                self._stream.stdout.readline()  # It says when it is ready.
+            stream = self._stream
+            watchdog = threading.Timer(NOCA_TIMEOUT, stream.kill)
+            watchdog.start()
+            try:
+                stream.stdin.write(json.dumps(request) + "\n")
+                stream.stdin.flush()
+                line = stream.stdout.readline()
+            except OSError:
+                line = ""
+            finally:
+                watchdog.cancel()
+            if not line:
+                # Never repeated here: the action may have happened.
+                self.close()
+                self._stream = None
+                raise RuntimeError("the connection to the sandbox was lost; look at the screen before trying again")
+        answer = json.loads(line)
+        if not answer.get("ok"):
+            raise RuntimeError(str((answer.get("error") or {}).get("code")))
+        return answer["data"]
+
+    def warm(self) -> None:
+        """Open the connection before it is needed. A failure shows up in the first request."""
+        threading.Thread(target=self.send, args=("terminal", "GET", "/command/working-directory", None), daemon=True).start()
+
+    def close(self) -> None:
+        if self._stream is not None:
+            self._stream.kill()
+            self._stream.communicate()
+
     def send(self, service: str, method: str, path: str, body: dict | None) -> tuple[int, dict]:
-        extra = [] if body is None else ["--json", json.dumps(body)]
-        answer = json.loads(self._run("task", "send", self._sandbox, "--service", service, "--method", method, "--path", path, *extra))
+        request = {"service": service, "method": method, "path": path}
+        if body is not None:
+            request["json"] = json.dumps(body)
+        answer = self._ask(request)
         found = answer.get("body")
         return answer["status_code"], found if isinstance(found, dict) else {"error": found}
 
@@ -56,7 +98,7 @@ class Noca:
 
         from PIL import Image
 
-        answer = json.loads(self._run("task", "view", self._sandbox))
+        answer = self._ask({"view": True})
         return answer["state_id"], Image.open(io.BytesIO(base64.b64decode(answer["screenshot"])))
 
 
@@ -80,6 +122,7 @@ def run(options: argparse.Namespace) -> None:
     phrase = WakePhrase(options.name)
     engines, voice = Engines(options.models, phrase, folder), Voice(options.models)
     noca, switch = Noca(options.vm), DriftwmSwitch(os.environ)
+    noca.warm()
     control = Control(switch)
     address = folder / "socket"
     address.unlink(missing_ok=True)
@@ -124,6 +167,7 @@ def run(options: argparse.Namespace) -> None:
             pass  # Without driftwm there is no control to give back.
         voice.silence()
         assistant.agent.close()
+        noca.close()
         label.close()
         address.unlink(missing_ok=True)
         os.rmdir(workplace)

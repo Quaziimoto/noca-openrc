@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -14,7 +15,8 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from noca_voice.agent import Agent, command, environment
-from noca_voice.assistant import Assistant
+from noca_voice.__main__ import Noca
+from noca_voice.assistant import Assistant, spoken_and_shown
 from noca_voice.control import Control, Refused
 from noca_voice.listener import BLOCK, RATE, Listener
 from noca_voice.tools import TOOLS, ScreenTools, answer
@@ -314,6 +316,15 @@ class ToolTests(unittest.TestCase):
         self.rpc("click", monitor=1, x=1, y=1)
         self.assertIn("/mouse/click", [path for path, _ in self.noca.sent])
 
+    def test_long_pages_come_in_parts(self):
+        body = "a" * 40000 + "THE END"
+        self.noca.answers["/session/initiate"] = (200, {"session_id": "7"})
+        self.noca.answers["/state/get_current_state"] = (200, {"result": {"title": "T", "url": "u", "interactive_elements": body}})
+        first = self.rpc("browser_read")["content"][0]["text"]
+        self.assertIn("start=40000", first)
+        self.assertNotIn("THE END", first)
+        self.assertIn("THE END", self.rpc("browser_read", start=40000)["content"][0]["text"])
+
     def test_only_web_addresses_open(self):
         self.assertTrue(self.rpc("browser_open", url="file:///etc/passwd")["isError"])
         self.assertEqual(self.noca.sent, [])
@@ -364,8 +375,8 @@ class AgentTests(unittest.TestCase):
 
     def test_claude_gets_only_our_tools(self):
         line = command(["python", "-m", "noca_voice", "bridge", "/s"], "Noca", None)
-        self.assertEqual(line[line.index("--tools") + 1], "")
-        self.assertEqual(line[line.index("--allowedTools") + 1], "mcp__noca")
+        self.assertEqual(line[line.index("--tools") + 1], "WebSearch")
+        self.assertEqual(line[line.index("--allowedTools") + 1], "mcp__noca,WebSearch")
         self.assertEqual(line[line.index("--setting-sources") + 1], "")
         self.assertIn("--strict-mcp-config", line)
         self.assertIn("--no-session-persistence", line)
@@ -478,11 +489,49 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(self.ask(lambda: self.assistant.heard("answer", "The blue one"), False), "The user said: The blue one")
 
 
+class ReplyTests(unittest.TestCase):
+    def test_only_the_first_paragraph_is_spoken(self):
+        spoken, shown = spoken_and_shown("It is **cold**,\nabout 5 degrees.\n\nSources: [Meteo](https://m.example)")
+        self.assertEqual(spoken, "It is cold, about 5 degrees.")
+        self.assertTrue(shown.endswith("Sources: Meteo"))
+
+
+NOCA_PROGRAM = """#!%s
+import json, sys
+if sys.argv[1:3] == ["sandbox", "list"]:
+    print(json.dumps({"sandboxes": [{"name": "s", "linked_vm": "v", "interface": "lite", "state": "ready"}]}))
+elif sys.argv[1:3] == ["task", "stream"]:
+    print('{"ok": true, "ready": true}', flush=True)
+    for number, line in enumerate(sys.stdin, 1):
+        request = json.loads(line)
+        if request["path"] == "/die": sys.exit(1)
+        if request["path"] == "/bad": print(json.dumps({"ok": False, "error": {"code": "unknown_route"}}), flush=True)
+        else: print(json.dumps({"ok": True, "data": {"status_code": 200, "body": {"number": number}}}), flush=True)
+"""
+
+
+class StreamTests(unittest.TestCase):
+    def test_one_connection_serves_every_request(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "noca"
+            program.write_text(NOCA_PROGRAM % sys.executable)
+            program.chmod(0o700)
+            with mock.patch.dict("os.environ", NOCA_BIN=str(program)):
+                noca = Noca("v")
+            self.addCleanup(noca.close)
+            self.assertEqual([noca.send("computer", "GET", "/x", None)[1]["number"] for _ in range(3)], [1, 2, 3])
+            with self.assertRaisesRegex(RuntimeError, "unknown_route"):
+                noca.send("computer", "GET", "/bad", None)
+            with self.assertRaisesRegex(RuntimeError, "lost"):
+                noca.send("computer", "POST", "/die", {})
+            self.assertEqual(noca.send("computer", "GET", "/x", None), (200, {"number": 1}))
+
+
 class LabelTests(unittest.TestCase):
     def test_long_text_is_cut(self):
         from noca_voice.desktop import draw_label
 
-        self.assertLess(draw_label("working", "Working", "word " * 300).height, 140)
+        self.assertLess(draw_label("working", "Working", "word " * 900).height, 520)
         self.assertIsInstance(draw_label("listening", 'Say "Hey Noca"'), Image.Image)
 
 

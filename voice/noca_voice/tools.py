@@ -15,6 +15,7 @@ from PIL import Image
 from .control import Control, Refused
 
 VIEW_WIDTH = 1536
+PAGE_CHARACTERS = 40000
 FRESH_SECONDS = 25.0  # NOCA forgets a screenshot after 30.
 _DIRECTIONS = ["up", "down", "left", "right"]
 
@@ -34,8 +35,9 @@ TOOLS = [
     ("type_text", "Type into the focused window. Look first: it must be the right one.", _schema("text", text=_TEXT)),
     ("press_keys", "Press one key or a chord, such as ['enter'] or ['ctrl','l'].", _schema("keys", keys={"type": "array", "items": _TEXT, "minItems": 1, "maxItems": 4})),
     ("wait", "Wait for the screen to change, then look.", _schema("seconds", seconds={"type": "number", "minimum": 0.2, "maximum": 10})),
-    ("browser_open", "Open a web address in NOCA's own browser window. Best for looking things up.", _schema("url", url=_TEXT)),
-    ("browser_read", "Read the text and numbered elements of the page in NOCA's browser.", _schema()),
+    ("browser_open", "Open a web address in NOCA's own browser window. For using a website, or when the user wants to see it.", _schema("url", url=_TEXT)),
+    ("browser_read", "Read the text and numbered elements of the page in NOCA's browser. Long pages come in parts.", _schema(start=_INT)),
+    ("browser_scroll", "Scroll the page in NOCA's browser to load or reach more of it.", _schema("direction", direction={"enum": ["up", "down"]})),
     ("browser_click", "Click a numbered element in NOCA's browser.", _schema("index", index=_INT)),
     ("browser_type", "Type into a numbered element in NOCA's browser.", _schema("index text", index=_INT, text=_TEXT)),
     ("ask_user", "Ask the user aloud and wait for the spoken answer. Required, with yes_no, before sending, buying, deleting or anything else hard to undo.", _schema("question yes_no", question=_TEXT, yes_no={"type": "boolean"})),
@@ -164,17 +166,26 @@ class ScreenTools:
         time.sleep(self._settle)
         return self._do_browser_read()
 
-    def _do_browser_read(self) -> list[dict]:
-        state = self._page("/state/get_current_state")
-        page = self._page("/state/get_page_content")
-        for answer in (state, page):
-            for key in ("session_id", "screenshot"):
-                answer.pop(key, None)
-        return [_text(json.dumps(state, ensure_ascii=False)[:12000]), _text(json.dumps(page, ensure_ascii=False)[:12000])]
+    def _do_browser_read(self, start: int = 0) -> list[dict]:
+        page = self._page("/state/get_current_state")["result"]
+        body = str(page.get("interactive_elements") or "")
+        start = max(0, start)
+        part = body[start : start + PAGE_CHARACTERS]
+        rest = len(body) - start - len(part)
+        tabs = [tab.get("title") for tab in page.get("tabs") or []]
+        head = f"{page.get('title')}\n{page.get('url')}\nTabs: {tabs}\n"
+        scroll = page.get("scroll_info") or {}
+        head += f"Pixels above the view: {scroll.get('pixels_above')}, below: {scroll.get('pixels_below')}\n\n"
+        tail = f"\n\n[{rest} more characters: browser_read with start={start + len(part)}]" if rest > 0 else ""
+        return [_text(head + part + tail)]
 
     def _do_browser_click(self, index: int) -> list[dict]:
         self._page("/interaction/click_element", index=index)
         time.sleep(self._settle)
+        return self._do_browser_read()
+
+    def _do_browser_scroll(self, direction: str) -> list[dict]:
+        self._page("/interaction/scroll", x=0, y=700 if direction == "down" else -700)
         return self._do_browser_read()
 
     def _do_browser_type(self, index: int, text: str) -> list[dict]:

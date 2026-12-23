@@ -167,25 +167,35 @@ func (c *Client) Logs(ctx context.Context, target, taskID, runsDir, agentRuntime
 }
 
 func (c *Client) LiteRequest(ctx context.Context, target string, req LiteRequest) (json.RawMessage, error) {
+	args, err := liteRequestArgs(req)
+	if err != nil {
+		return nil, err
+	}
+	timeout := liteDefaultTimeout
+	if req.Timeout > 0 {
+		timeout = req.Timeout
+	}
+	return c.nativeLite(ctx, target, timeout+liteExecMargin, args...)
+}
+
+func liteRequestArgs(req LiteRequest) ([]string, error) {
 	req.Method = strings.ToUpper(strings.TrimSpace(req.Method))
 	req.Service = strings.TrimSpace(req.Service)
 	req.Path = strings.TrimSpace(req.Path)
 	if err := ValidateLiteRequest(req); err != nil {
 		return nil, err
 	}
-	args := []string{"--service", req.Service, "--method", req.Method, "--path", req.Path}
+	args := []string{"lite-request", "--service", req.Service, "--method", req.Method, "--path", req.Path}
 	if strings.TrimSpace(req.JSON) != "" {
 		args = append(args, "--json", req.JSON)
 	}
 	for _, param := range req.Params {
 		args = append(args, "--param", param)
 	}
-	timeout := liteDefaultTimeout
 	if req.Timeout > 0 {
 		args = append(args, "--timeout", strconv.Itoa(req.Timeout))
-		timeout = req.Timeout
 	}
-	return c.nativeLite(ctx, target, timeout+liteExecMargin, append([]string{"lite-request"}, args...)...)
+	return args, nil
 }
 
 func (c *Client) LiteView(ctx context.Context, target string) (json.RawMessage, error) {

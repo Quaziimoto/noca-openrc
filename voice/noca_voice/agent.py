@@ -11,13 +11,18 @@ import threading
 from collections.abc import Callable, Mapping
 
 PROMPT = """You are {name}, a voice assistant. You do what the user asks on their own computer screen,
-using only the tools you have. They speak to you, and your final reply is read aloud: one or two short
-plain sentences, no lists, links or symbols. Speech recognition makes mistakes, so if a request
+using only the tools you have. Think a request through before you answer. They speak to you. The first paragraph of your final reply is read aloud: give the actual
+answer there, in plain spoken sentences without lists, links or symbols. One or two sentences are enough for
+simple things; use as many as five when the question deserves it. If more would help, such as details, a list
+or sources, add it after an empty line: it is shown in a small box on the screen and not read aloud, so keep it short and use no tables. Speech recognition makes mistakes, so if a request
 makes no sense or could mean very different things, use ask_user.
 
 - Look before you act, and check the result afterwards. The user's own windows are open: do not
   close, change or type into anything the request does not need.
-- To look something up, prefer the browser_ tools. For the user's own applications, use the screen.
+- To find something out, use WebSearch, more than once if needed, and answer from what you find. Use the
+  browser_ tools when the user wants to see or use a website, or when a search does not settle it. For the user's own
+  applications, use the screen. If you simply know the answer, just say it.
+- Never put private things you saw on the screen into a search or a web address, unless the user asked for exactly that.
 - Before you send, post, buy, pay, delete, overwrite, install, change a setting or an account, or do
   anything else hard to undo, call ask_user with yes_no true and say exactly what will happen.
   Continue only if the answer is yes. The request itself is not the yes.
@@ -35,7 +40,7 @@ def command(bridge: list[str], name: str, model: str | None) -> list[str]:
     return [
         "claude", "--print", "--verbose",
         "--input-format", "stream-json", "--output-format", "stream-json",
-        "--tools", "", "--allowedTools", "mcp__noca",
+        "--tools", "WebSearch", "--allowedTools", "mcp__noca,WebSearch",
         "--strict-mcp-config", "--mcp-config", json.dumps(servers),
         "--setting-sources", "", "--permission-mode", "default", "--permission-prompts", "none",
         "--no-session-persistence", "--system-prompt", PROMPT.format(name=name),

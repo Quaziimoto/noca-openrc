@@ -22,7 +22,7 @@ _COLOURS = {
     "question": (40, 110, 220),
     "paused": (150, 150, 150),
 }
-_WIDTH, _PADDING, _TEXT_SIZE = 460, 14, 16
+_WIDTH, _PADDING, _TEXT_SIZE, _LINES = 460, 14, 16, 22
 
 
 def _platform(name: str) -> ModuleType:
@@ -64,13 +64,15 @@ class DriftwmSwitch:
 def draw_label(kind: str, title: str, text: str = "") -> Image.Image:
     bold, plain = ImageFont.load_default(_TEXT_SIZE), ImageFont.load_default(_TEXT_SIZE - 1)
     lines: list[str] = []
-    for word in text.split():
-        if lines and plain.getlength(f"{lines[-1]} {word}") <= _WIDTH - 2 * _PADDING:
-            lines[-1] += f" {word}"
-        else:
-            lines.append(word)
-    if len(lines) > 4:
-        lines = [*lines[:3], lines[3] + " ..."]
+    for paragraph in filter(str.strip, text.splitlines()):
+        lines.append("")
+        for word in paragraph.split():
+            if lines[-1] and plain.getlength(f"{lines[-1]} {word}") > _WIDTH - 2 * _PADDING:
+                lines.append(word)
+            else:
+                lines[-1] = f"{lines[-1]} {word}".strip()
+    if len(lines) > _LINES:
+        lines = [*lines[: _LINES - 1], lines[_LINES - 1] + " ..."]
     width = _WIDTH if lines else int(bold.getlength(title)) + 3 * _PADDING + 10
     image = Image.new("RGBA", (width, 2 * _PADDING + 20 + 21 * len(lines)), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
