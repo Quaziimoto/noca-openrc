@@ -172,8 +172,8 @@ heard and what it is doing. It says the answer aloud, and the label shows any de
 **What leaves your computer:** the text of your requests and answers, and pictures of your
 screen, go to Claude under your account, and Claude searches the web when a question needs it. Sound does
 not leave: it is recognised here and never saved. The conversation is not stored on disk.
-Claude gets NOCA's screen and browser actions and web search, and nothing else: no
-terminal service, commands or files.
+Claude gets NOCA's screen and browser actions, web search, and opening an installed
+application by name. It gets nothing else: no terminal service, commands or files.
 
 **How well it hears:** on 300 generated calls it heard 92% in a quiet room. Loud
 background speech hides most calls. It was not set off by 400 similar phrases or by two hours

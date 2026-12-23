@@ -6,15 +6,18 @@
 import base64
 import io
 import json
+import os
 import time
 from collections.abc import Callable
 from typing import Any
 
 from PIL import Image
 
+from . import apps
 from .control import Control, Refused
 
 VIEW_WIDTH = 1536
+APP_WAIT = 12  # looks for a new window, each after settling
 PAGE_CHARACTERS = 40000
 FRESH_SECONDS = 25.0  # NOCA forgets a screenshot after 30.
 _DIRECTIONS = ["up", "down", "left", "right"]
@@ -34,8 +37,9 @@ TOOLS = [
     ("scroll", "Scroll at a point." + _AFTER, _schema("monitor x y direction", **_AT, direction={"enum": _DIRECTIONS}, amount={"type": "integer", "minimum": 1, "maximum": 20})),
     ("type_text", "Type into the focused window. Look first: it must be the right one.", _schema("text", text=_TEXT)),
     ("press_keys", "Press one key or a chord, such as ['enter'] or ['ctrl','l'].", _schema("keys", keys={"type": "array", "items": _TEXT, "minItems": 1, "maxItems": 4})),
+    ("open_app", "Open one of the user's installed applications by name. 'browser', 'file manager', 'mail' and 'text editor' open their default one. Always use this instead of clicking an icon you would have to guess.", _schema("name", name=_TEXT)),
     ("wait", "Wait for the screen to change, then look.", _schema("seconds", seconds={"type": "number", "minimum": 0.2, "maximum": 10})),
-    ("browser_open", "Open a web address in NOCA's own browser window. For using a website, or when the user wants to see it.", _schema("url", url=_TEXT)),
+    ("browser_open", "Open a web address in NOCA's own browser window, which is not the user's. For using or reading a website yourself.", _schema("url", url=_TEXT)),
     ("browser_read", "Read the text and numbered elements of the page in NOCA's browser. Long pages come in parts.", _schema(start=_INT)),
     ("browser_scroll", "Scroll the page in NOCA's browser to load or reach more of it.", _schema("direction", direction={"enum": ["up", "down"]})),
     ("browser_click", "Click a numbered element in NOCA's browser.", _schema("index", index=_INT)),
@@ -147,6 +151,27 @@ class ScreenTools:
     def _do_wait(self, seconds: float) -> list[dict]:
         time.sleep(min(10.0, max(0.2, seconds)))
         return self._do_look()
+
+    def _do_open_app(self, name: str) -> list[dict]:
+        known = apps.installed(os.environ)
+        found = apps.find(name, known)
+        if len(found) != 1:
+            names = sorted({app.name for app in found or known.values() if found or not app.hidden}, key=str.casefold)
+            problem = "Several match" if found else "Nothing by that name. Installed"
+            raise Refused(f"Nothing was opened. {problem}: {', '.join(names)[:3000]}")
+        before = self._count_windows()
+        self._guard()
+        apps.start(found[0], os.environ)
+        for _ in range(APP_WAIT):
+            time.sleep(self._settle)
+            if self._count_windows() > before:
+                break
+        time.sleep(self._settle)
+        return [_text(f"Started {found[0].name}. If you see no new window yet, wait."), *self._do_look()]
+
+    def _count_windows(self) -> int:
+        roots = self._send("computer", "GET", "/accessibility/windows")["data"]["roots"]
+        return sum(root["kind"] == "window" for root in roots)
 
     # -- NOCA's browser
 

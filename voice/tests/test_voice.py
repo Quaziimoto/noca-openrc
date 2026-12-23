@@ -14,6 +14,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from noca_voice import apps
 from noca_voice.agent import Agent, command, environment
 from noca_voice.__main__ import Noca
 from noca_voice.assistant import Assistant, spoken_and_shown
@@ -256,7 +257,7 @@ class ToolTests(unittest.TestCase):
         self.control.begin()
         self.tools = ScreenTools(self.noca, self.control, lambda question, yes_no: "The user said yes.", settle=0)
 
-    def rpc(self, name, **arguments):
+    def rpc(self, name, /, **arguments):
         message = {"id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
         return answer(self.tools, message)["result"]
 
@@ -315,6 +316,16 @@ class ToolTests(unittest.TestCase):
         self.assertNotIn("/mouse/click", [path for path, _ in self.noca.sent])
         self.rpc("click", monitor=1, x=1, y=1)
         self.assertIn("/mouse/click", [path for path, _ in self.noca.sent])
+
+    def test_an_unclear_application_is_not_opened(self):
+        with mock.patch.object(apps, "start") as start:
+            result = self.rpc("open_app", name="no such program")
+            self.assertTrue(result["isError"])
+            self.assertIn("Installed", result["content"][0]["text"])
+            start.assert_not_called()
+            self.switch.value = "off"
+            self.rpc("open_app", name="browser")
+            start.assert_not_called()
 
     def test_long_pages_come_in_parts(self):
         body = "a" * 40000 + "THE END"
@@ -487,6 +498,42 @@ class AssistantTests(unittest.TestCase):
 
     def test_an_open_question(self):
         self.assertEqual(self.ask(lambda: self.assistant.heard("answer", "The blue one"), False), "The user said: The blue one")
+
+
+class AppTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.env = {"XDG_DATA_HOME": f"{folder.name}/user", "XDG_DATA_DIRS": f"{folder.name}/system", "HOME": folder.name}
+        self.add("system", "zen", "Zen", "Categories=Network;WebBrowser;")
+        self.add("system", "firefox", "Firefox", "Categories=WebBrowser;")
+        self.add("user", "zen-default", "Zen", "Categories=WebBrowser;\nNoDisplay=true")
+        self.add("user", "hydra", "Hydra Launcher", "Categories=Game;")
+        self.add("system", "code", "Visual Studio Code", "Keywords=vscode;")
+        self.add("system", "htop", "Htop", "Terminal=true")
+        self.add("system", "gone", "Gone", "")
+        self.add("user", "gone", "Gone", "Hidden=true")
+        self.apps = apps.installed(self.env)
+
+    def add(self, where, key, name, more):
+        file = Path(self.env["HOME"]) / where / "applications" / f"{key}.desktop"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f"[Desktop Entry]\nType=Application\nName={name}\nExec=true %u\n{more}\n")
+
+    def names(self, wanted, default=""):
+        return [app.file.stem for app in apps.find(wanted, self.apps, lambda mime: default)]
+
+    def test_a_browser_is_the_default_browser(self):
+        for wanted in ("browser", "web browser", "my browser", "the internet"):
+            self.assertEqual(self.names(wanted, "zen-default.desktop"), ["zen-default"], wanted)
+        self.assertCountEqual(self.names("browser"), ["zen", "firefox"])
+
+    def test_names(self):
+        self.assertEqual(self.names("zen"), ["zen"])
+        self.assertEqual(self.names("Hydra"), ["hydra"])
+        self.assertEqual(self.names("VSCode"), ["code"])
+        for unknown in ("htop", "gone", "photoshop", "", "en"):
+            self.assertEqual(self.names(unknown), [], unknown)
 
 
 class ReplyTests(unittest.TestCase):
