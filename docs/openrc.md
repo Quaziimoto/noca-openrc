@@ -178,6 +178,6 @@ actions and nothing else: no terminal service, commands or files.
 background speech hides most calls. It was not set off by 400 similar phrases or by two hours
 of recorded speech.
 
-The speech models are downloaded, not part of this repository: sherpa-onnx keyword
-spotting (Apache 2.0), NVIDIA Parakeet TDT 0.6B v2 (CC BY 4.0), Silero VAD (MIT) and the Piper
+The speech models are downloaded, not part of this repository: a sherpa-onnx keyword
+spotting model, NVIDIA Parakeet TDT 0.6B v2 (CC BY 4.0), Silero VAD (MIT) and the Piper
 voice LibriTTS-R (CC BY 4.0). sherpa-onnx's packages include eSpeak NG (GPL 3).
