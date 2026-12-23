@@ -19,6 +19,7 @@ _LOOKALIKES = frozenset(
 # Spellings the recogniser uses for a name it does not know.
 _ALSO_HEARD = {"heynoca": ("heynova",)}
 _STOP = re.compile(r"(please )?(stop|stopped|stops|cancel|never ?mind|be quiet|shut up)( it| that| now| please)*")
+_OFF = re.compile(r"(please )?turn (yourself )?off( now| please)*")
 _YES = re.compile(
     r"(yes|yeah|yep|yup|sure|okay|ok|correct|please do|do it|go ahead|go for it)"
     r"( yes| please| sure| do it| go ahead| go for it| thanks| thank you| that's right| send it| buy it| delete it)*"
@@ -82,6 +83,11 @@ class WakePhrase:
 
 def is_stop(command: str) -> bool:
     return bool(_STOP.fullmatch(" ".join(_WORD.findall(command.lower()))))
+
+
+def is_off(command: str) -> bool:
+    """Only the whole phrase: "turn off the lights" is a request like any other."""
+    return bool(_OFF.fullmatch(" ".join(_WORD.findall(command.lower()))))
 
 
 # A sentence that ends in one of these goes on after a pause.

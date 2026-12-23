@@ -79,10 +79,24 @@ D='$data_dir'
 export NOCA_COSIGN_BIN="\${NOCA_COSIGN_BIN:-\$D/bin/cosign}" DOCKER_HOST="\${DOCKER_HOST:-unix:///var/run/docker.sock}"
 exec "\$D/bin/noca" "\$@"
 WRAPPER
+cat > "$tmp_dir/noca-off.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Turn off NOCA
+Comment=Stop voice, screen control, the local services and the gateway
+Exec="$wrapper" off --notify
+Icon=system-shutdown
+Terminal=false
+Categories=Utility;
+Keywords=noca;stop;quit;voice;
+DESKTOP
 chmod 0755 "$tmp_dir/noca" "$tmp_dir/wrapper"
 # Renaming is safe while an older copy is running.
 mv -f "$tmp_dir/noca" "$data_dir/bin/noca"
 mv -f "$tmp_dir/wrapper" "$wrapper"
+applications="${XDG_DATA_HOME:-"$HOME/.local/share"}/applications"
+mkdir -p "$applications"
+mv -f "$tmp_dir/noca-off.desktop" "$applications/noca-off.desktop"
 
 echo "Installed $("$wrapper" version)"
 echo "  $wrapper"

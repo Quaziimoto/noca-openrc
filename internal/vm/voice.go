@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/gofrs/flock"
 )
 
 // Voice control is a program in the user's session. Its socket in the runtime
@@ -183,8 +185,41 @@ func voiceFailure(log string) (string, bool) {
 	return "", false
 }
 
+// waitWhileVoiceStarts returns once the program can be asked to quit, or is not
+// there. It holds its lock from the start, but answers only when it has loaded.
+func waitWhileVoiceStarts(ctx context.Context) error {
+	directory, err := voiceDirectory()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(directory, "lock")); err != nil {
+		return nil //nolint:nilerr // It never ran in this session.
+	}
+	ctx, cancel := context.WithTimeout(ctx, voiceStartWait)
+	defer cancel()
+	for {
+		lock := flock.New(filepath.Join(directory, "lock"))
+		free, err := lock.TryLock()
+		_ = lock.Close()
+		if err != nil || free {
+			return err
+		}
+		if status, err := askVoice(ctx, "status"); err != nil || status.On {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("voice control is still starting, and does not answer")
+		case <-time.After(voicePollingTime):
+		}
+	}
+}
+
 // VoiceOff stops listening and takes control back. It is safe to repeat.
 func (m *Manager) VoiceOff(ctx context.Context) (VoiceStatus, error) {
+	if err := waitWhileVoiceStarts(ctx); err != nil {
+		return VoiceStatus{}, err
+	}
 	status, err := askVoice(ctx, "quit")
 	if err != nil || !status.On {
 		return VoiceStatus{}, err

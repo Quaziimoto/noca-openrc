@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 from .control import Control
 from .listener import Listener
-from .wake import WakePhrase, is_stop, is_yes
+from .wake import WakePhrase, is_off, is_stop, is_yes
 
 # What the bubble shows while a tool is used.
 _DOING = {
@@ -31,8 +31,9 @@ def spoken_and_shown(reply: str) -> tuple[str, str]:
 
 
 class Assistant:
-    def __init__(self, phrase: WakePhrase, control: Control, voice, label, agent_factory: Callable) -> None:
+    def __init__(self, phrase: WakePhrase, control: Control, voice, label, agent_factory: Callable, turn_off: Callable[[], None]) -> None:
         self._phrase, self._control, self._voice, self._label = phrase, control, voice, label
+        self._turn_off = turn_off
         self.listener: Listener | None = None
         self._words = ""  # Said by Claude, not yet known to be the answer.
         self._told_doing = False
@@ -81,6 +82,10 @@ class Assistant:
             self._back()
         elif is_stop(text):
             self.stop("Stopped.")
+        elif is_off(text):
+            self.stop()
+            self._label.show("talking", "Turning off", "Goodbye.")
+            self.say("Goodbye.", self._turn_off)
         elif self._answer is not None:
             self._resolve(text)
         else:

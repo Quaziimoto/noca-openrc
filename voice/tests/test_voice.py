@@ -21,7 +21,7 @@ from noca_voice.assistant import Assistant, spoken_and_shown
 from noca_voice.control import Control, Refused
 from noca_voice.listener import BLOCK, RATE, Listener
 from noca_voice.tools import TOOLS, ScreenTools, answer
-from noca_voice.wake import WakePhrase, is_stop, is_yes, sounds_unfinished
+from noca_voice.wake import WakePhrase, is_off, is_stop, is_yes, sounds_unfinished
 
 NOCA = WakePhrase("Hey Noca")
 
@@ -55,6 +55,12 @@ class WakeTests(unittest.TestCase):
             self.assertTrue(is_stop(text), text)
         for text in ("stop the music", "start", "open the bus stop page", ""):
             self.assertFalse(is_stop(text), text)
+
+    def test_off_is_only_the_whole_phrase(self):
+        for text in ("turn off", "Turn off.", "please turn off now", "Turn yourself off, please."):
+            self.assertTrue(is_off(text), text)
+        for text in ("turn off the lights", "turn off my music", "turn it off", "turn on", "stop", "off", ""):
+            self.assertFalse(is_off(text), text)
 
     def test_only_a_clear_yes_is_a_yes(self):
         for text in ("Yes.", "yeah, go ahead", "Yes please", "Sure, do it", "Okay."):
@@ -459,7 +465,10 @@ class AssistantTests(unittest.TestCase):
     def setUp(self):
         self.switch, self.voice, self.label = FakeSwitch(), FakeVoice(), FakeLabel()
         self.control = Control(self.switch)
-        self.assistant = Assistant(NOCA, self.control, self.voice, self.label, FakeAgent)
+        self.turned_off = []
+        self.assistant = Assistant(
+            NOCA, self.control, self.voice, self.label, FakeAgent, lambda: self.turned_off.append(list(self.voice.said))
+        )
         self.assistant.listener = Listener(FakeSpeech(), NOCA, self.assistant.heard)
         self.agent = self.assistant.agent
 
@@ -499,6 +508,20 @@ class AssistantTests(unittest.TestCase):
         self.assistant.heard("command", "stop")
         self.agent.done("too late", True)
         self.until(lambda: self.voice.said == ["Stopped."])
+
+    def test_turn_off_ends_the_task_and_says_goodbye_first(self):
+        self.assistant.heard("command", "open mail")
+        self.until(lambda: self.agent.asked)
+        self.assistant.heard("command", "turn off")
+        self.assertEqual(self.switch.value, "off")
+        self.assertEqual(self.agent.interrupted, 1)
+        self.until(lambda: self.turned_off == [["Goodbye."]])
+        self.assertEqual(self.agent.asked, ["open mail"])
+
+    def test_turn_off_something_else_is_a_request(self):
+        self.assistant.heard("command", "turn off the lights")
+        self.until(lambda: self.agent.asked == ["turn off the lights"])
+        self.assertEqual(self.turned_off, [])
 
     def test_the_stop_shortcut_ends_the_task(self):
         self.assistant.heard("command", "open mail")

@@ -13,6 +13,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gofrs/flock"
 )
 
 type voiceFixture struct {
@@ -113,6 +116,36 @@ func TestVoiceOnAndOff(t *testing.T) {
 		if status, err = f.manager.VoiceOff(ctx); err != nil || status.On {
 			t.Fatalf("off: %+v, %v", status, err)
 		}
+	}
+}
+
+func TestVoiceOffWaitsForAProgramThatIsStillStarting(t *testing.T) {
+	f := newVoiceFixture(t)
+	runtime := os.Getenv("XDG_RUNTIME_DIR")
+	if err := os.MkdirAll(filepath.Join(runtime, "noca-voice"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock := flock.New(filepath.Join(runtime, "noca-voice", "lock"))
+	if locked, err := lock.TryLock(); err != nil || !locked {
+		t.Fatal(locked, err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	quit := make(chan struct{})
+	go func() {
+		time.Sleep(3 * voicePollingTime)
+		f.serve(t, runtime)
+		close(quit)
+	}()
+	if _, err := f.manager.VoiceOff(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-quit:
+	default:
+		t.Fatal("off was reported while the program was still starting")
+	}
+	if status, err := askVoice(context.Background(), "status"); err != nil || status.On {
+		t.Fatalf("status = %+v, %v", status, err)
 	}
 }
 

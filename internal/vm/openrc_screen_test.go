@@ -169,6 +169,30 @@ func TestScreenOnAndOff(t *testing.T) {
 	}
 }
 
+func TestTargetOffStartsNothingAgain(t *testing.T) {
+	f := newScreenFixture(t)
+	ctx := context.Background()
+	if _, err := f.manager.ScreenOn(ctx, "laptop", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.controller.calls, f.asked = nil, nil
+	f.manager.ReleaseScreen(ctx)
+	if f.control != "off" {
+		t.Fatalf("control = %q", f.control)
+	}
+	for range 2 {
+		if err := f.manager.TargetOff(ctx, "laptop"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"stop screen", "stop desktop"}; !reflect.DeepEqual(f.controller.calls, want) {
+		t.Fatalf("calls = %q, want %q", f.controller.calls, want)
+	}
+	if screenShared() {
+		t.Fatal("the screen is still shared")
+	}
+}
+
 func TestScreenSharingEndsWithTheRuntimeDirectory(t *testing.T) {
 	f := newScreenFixture(t)
 	if _, err := f.manager.ScreenOn(context.Background(), "laptop", ""); err != nil {

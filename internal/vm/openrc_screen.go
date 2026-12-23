@@ -148,28 +148,49 @@ func (m *Manager) ScreenOn(ctx context.Context, id, backend string) (ScreenStatu
 
 // ScreenOff takes control away first, then returns to the private desktop.
 func (m *Manager) ScreenOff(ctx context.Context, id string) (ScreenStatus, error) {
-	status := ScreenStatus{VM: id}
 	if err := m.requireLocalOpenRC(id); err != nil {
-		return status, err
+		return ScreenStatus{VM: id}, err
 	}
+	if err := m.stopSharing(ctx, id); err != nil {
+		return ScreenStatus{VM: id}, err
+	}
+	services, err := m.ServicesStart(ctx, id)
+	return m.screenStatus(ctx, services), err
+}
+
+func (m *Manager) stopSharing(ctx context.Context, id string) error {
 	link, err := screenLink()
 	if err != nil {
-		return status, err
+		return err
 	}
 	// The session may be gone, and then so is its control.
 	_, _ = remoteInput(ctx, "stop")
 	// Stop while the link still says which executable owns the port.
 	if _, err := m.ServicesStop(ctx, id); err != nil {
-		return status, err
+		return err
 	}
 	if err := os.Remove(link); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return status, err
+		return err
 	}
-	if err := forgetScreenSession(); err != nil {
-		return status, err
+	return forgetScreenSession()
+}
+
+// ReleaseScreen takes control of the screen away at once. It cannot fail in a way
+// that matters: a session that does not answer is gone, and so is its control.
+func (m *Manager) ReleaseScreen(ctx context.Context) {
+	if screenShared() {
+		_, _ = remoteInput(ctx, "stop")
 	}
-	services, err := m.ServicesStart(ctx, id)
-	return m.screenStatus(ctx, services), err
+}
+
+// TargetOff stops a local target completely. Unlike ScreenOff, it does not
+// start the private desktop. It is safe to repeat.
+func (m *Manager) TargetOff(ctx context.Context, id string) error {
+	if screenShared() {
+		return m.stopSharing(ctx, id)
+	}
+	_, err := m.ServicesStop(ctx, id)
+	return err
 }
 
 func (m *Manager) requireLocalOpenRC(id string) error {

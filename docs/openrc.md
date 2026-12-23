@@ -74,11 +74,22 @@ noca gateway start
 noca vm services start laptop
 ```
 
+## Turn it off
+
+```sh
+noca off
+```
+
+This stops voice control, takes screen control away, and stops the services of local targets
+and the gateway. "Turn off NOCA" in your application launcher does the same, and so does
+saying "Hey Noca, turn off". If a part doesn't stop, it says which one. Sandboxes, settings and
+logins stay. Docker, other machines, and the optional model router and Guardrails are left alone.
+
 ## Uninstall
 
 ```sh
-noca vm services stop laptop
-noca gateway stop
+noca off
+rm ~/.local/share/applications/noca-off.desktop
 rm ~/.local/bin/noca ~/.local/share/noca/bin/noca ~/.local/share/noca/bin/cosign
 ```
 
@@ -188,7 +199,7 @@ target.
 ```sh
 ./scripts/install-voice.sh       # once, and again after each `git pull`; about 1 GB
 noca voice on laptop             # also turns on `noca vm screen`
-noca voice off laptop            # and returns to the private desktop
+noca voice off laptop            # and returns to the private desktop; `noca off` stops everything
 ```
 
 Say "Hey Noca, open my browser and look up the weather". The cat-eared girl in the corner
@@ -204,6 +215,7 @@ after a finished sentence, or four after one that breaks off ("open my..."). "St
   locked.
 - "Hey Noca, stop" or the stop shortcut ends a task. Touching the mouse or keyboard pauses it,
   and only `Mod+Ctrl+R` continues.
+- "Hey Noca, turn off" [turns all of NOCA off](#turn-it-off). "Turn off the lights" does not.
 - It asks before it sends, buys or deletes, and only a clear "yes" within 20 seconds counts. This is
   an instruction to Claude, not a lock.
 - `--name "Hey Computer"` changes the phrase. A longer one works better in a noisy room.

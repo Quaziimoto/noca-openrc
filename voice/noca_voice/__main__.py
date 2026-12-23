@@ -102,6 +102,17 @@ class Noca:
         return answer["state_id"], Image.open(io.BytesIO(base64.b64decode(answer["screenshot"])))
 
 
+def turn_off(stopping: threading.Event) -> None:
+    """Run `noca off` on its own, because it ends this program too."""
+    try:
+        subprocess.Popen(
+            [os.environ.get("NOCA_BIN", "noca"), "off", "--notify"], start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )  # fmt: skip
+    except OSError:
+        stopping.set()  # At least stop listening.
+
+
 def run(options: argparse.Namespace) -> None:
     from .agent import Agent, command
     from .assistant import Assistant
@@ -138,6 +149,7 @@ def run(options: argparse.Namespace) -> None:
     assistant = Assistant(
         phrase, control, voice, label,
         lambda done, doing: Agent(command(bridge, phrase.phrase.split()[-1], options.model), workplace, done, doing=doing),
+        lambda: turn_off(stopping),
     )  # fmt: skip
     tools = ScreenTools(noca, control, assistant.ask)
     assistant.listener = Listener(engines, phrase, assistant.heard)
