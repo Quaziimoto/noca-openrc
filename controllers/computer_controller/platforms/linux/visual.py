@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol
 
@@ -79,6 +80,15 @@ LINUX_INPUT_BACKEND = "xlib_xtest"
 LINUX_ROUNDING = RoundingRule.NEAREST_HALF_AWAY_FROM_ZERO
 
 
+@dataclass(frozen=True)
+class LinuxVisualProfile:
+    """The names under which one kind of Linux session is reported."""
+
+    provider: str = LINUX_PROVIDER
+    surface_prefix: str = "x11"
+    input_backend: str = LINUX_INPUT_BACKEND
+
+
 class LinuxVisualAdapterError(RuntimeError):
     pass
 
@@ -121,6 +131,8 @@ class LinuxInputExecutor(Protocol):
 
 class XTestInputExecutor:
     """Translate adapter commands into the sole native-input controller."""
+
+    backend = LINUX_INPUT_BACKEND
 
     def __init__(self, native: X11VisualNative) -> None:
         self._native = native
@@ -171,7 +183,7 @@ class XTestInputExecutor:
                 y=y,
                 duration_seconds=request.duration_ms / 1000,
                 trace=trace,
-                required_backend=LINUX_INPUT_BACKEND,
+                required_backend=self.backend,
             )
             return
         if operation == PointerOperation.CLICK:
@@ -188,7 +200,7 @@ class XTestInputExecutor:
                     else request.interval_ms / 1000
                 ),
                 trace=trace,
-                required_backend=LINUX_INPUT_BACKEND,
+                required_backend=self.backend,
             )
             return
         if operation == PointerOperation.MOUSE_DOWN:
@@ -199,7 +211,7 @@ class XTestInputExecutor:
                 y=y,
                 button=request.button,
                 trace=trace,
-                required_backend=LINUX_INPUT_BACKEND,
+                required_backend=self.backend,
             )
             return
         if operation == PointerOperation.DRAG:
@@ -221,7 +233,7 @@ class XTestInputExecutor:
                 button=request.button,
                 steps=request.steps,
                 trace=trace,
-                required_backend=LINUX_INPUT_BACKEND,
+                required_backend=self.backend,
             )
             return
         if operation == PointerOperation.SCROLL:
@@ -241,7 +253,7 @@ class XTestInputExecutor:
                     else request.scroll_delta_y
                 ),
                 trace=trace,
-                required_backend=LINUX_INPUT_BACKEND,
+                required_backend=self.backend,
             )
             return
         raise LinuxVisualUnsupported(f"pointer:{operation.value}")
@@ -269,7 +281,7 @@ class XTestInputExecutor:
                 text=request.text,
                 interval_seconds=request.interval_ms / 1000,
                 trace=trace,
-                required_backend=LINUX_INPUT_BACKEND,
+                required_backend=self.backend,
             )
             return
         if operation == KeyboardOperation.KEY_PRESS:
@@ -279,7 +291,7 @@ class XTestInputExecutor:
                 presses=request.presses,
                 interval_seconds=request.interval_ms / 1000,
                 trace=trace,
-                required_backend=LINUX_INPUT_BACKEND,
+                required_backend=self.backend,
             )
             return
         if operation == KeyboardOperation.HOTKEY:
@@ -287,7 +299,7 @@ class XTestInputExecutor:
                 session,
                 keys=list(request.keys),
                 trace=trace,
-                required_backend=LINUX_INPUT_BACKEND,
+                required_backend=self.backend,
             )
             return
         if operation == KeyboardOperation.HOLD_KEY:
@@ -296,7 +308,7 @@ class XTestInputExecutor:
                 key=request.key,
                 duration_seconds=request.duration_ms / 1000,
                 trace=trace,
-                required_backend=LINUX_INPUT_BACKEND,
+                required_backend=self.backend,
             )
             return
         raise LinuxVisualUnsupported(f"keyboard:{operation.value}")
@@ -330,8 +342,10 @@ class LinuxVisualAdapter:
         native: X11VisualNative,
         scheduler: PhysicalSessionResolver | None,
         input_executor: LinuxInputExecutor | None = None,
+        profile: LinuxVisualProfile = LinuxVisualProfile(),
     ) -> None:
         self._native = native
+        self._profile = profile
         self._scheduler = scheduler
         self._input = input_executor or XTestInputExecutor(native)
 
@@ -366,8 +380,8 @@ class LinuxVisualAdapter:
                     AdapterMethod.RELEASE_HELD_INPUT,
                 )
             )
-            values["pointer_backend"] = LINUX_INPUT_BACKEND
-            values["keyboard_backend"] = LINUX_INPUT_BACKEND
+            values["pointer_backend"] = self._profile.input_backend
+            values["keyboard_backend"] = self._profile.input_backend
         values["methods"] = methods
         return AdapterCapabilities(**values)
 
@@ -894,7 +908,7 @@ class LinuxVisualAdapter:
     ) -> dict[str, object]:
         category = error_category or trace.native_error_category
         values: dict[str, object] = {
-            "path_name": f"linux-x11:{trace.backend_name or LINUX_INPUT_BACKEND}:{operation}",
+            "path_name": f"{self._profile.provider}:{trace.backend_name or self._profile.input_backend}:{operation}",
             "call_started": trace.call_started,
             "call_returned": trace.call_returned,
             "provider_accepted": trace.provider_accepted,
@@ -929,7 +943,7 @@ class LinuxVisualAdapter:
 
     def _root_descriptor(self, root: NativeRoot) -> NativeRootDescriptor:
         values: dict[str, object] = {
-            "provider": LINUX_PROVIDER,
+            "provider": self._profile.provider,
             "provider_identity": root.provider_identity,
             "native_surface_identity": root.surface_identity,
             "kind": root.kind,
@@ -951,23 +965,23 @@ class LinuxVisualAdapter:
             values["app_name"] = root.app_name
         return NativeRootDescriptor(**values)
 
-    @staticmethod
-    def _window_surface_id(surface_identity: str) -> int | None:
-        return X11VisualNative.window_surface_id(surface_identity)
+    def _window_surface_id(self, surface_identity: str) -> int | None:
+        prefix, separator, rest = surface_identity.partition(":")
+        if not separator or prefix != self._profile.surface_prefix:
+            return None
+        return X11VisualNative.window_surface_id(f"x11:{rest}")
 
-    @staticmethod
-    def _display_id(surface_identity: str) -> str | None:
-        prefix = "x11:display:"
+    def _display_id(self, surface_identity: str) -> str | None:
+        prefix = f"{self._profile.surface_prefix}:display:"
         if not surface_identity.startswith(prefix):
             return None
         value = surface_identity[len(prefix) :]
         return value or None
 
-    @staticmethod
-    def _require_context(context) -> None:
+    def _require_context(self, context) -> None:
         if (
             context.platform.value != "linux"
-            or context.provider != LINUX_PROVIDER
+            or context.provider != self._profile.provider
         ):
             raise LinuxVisualUnsupported("platform_or_provider")
 
@@ -1058,6 +1072,7 @@ __all__ = [
     "LinuxInputExecutor",
     "LinuxVisualAdapter",
     "LinuxVisualAdapterError",
+    "LinuxVisualProfile",
     "LinuxVisualUnsupported",
     "PhysicalSessionResolver",
     "XTestInputExecutor",

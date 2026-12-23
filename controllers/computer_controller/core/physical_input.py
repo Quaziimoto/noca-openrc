@@ -158,6 +158,13 @@ def _utc_timestamp() -> str:
     )
 
 
+def screen_backend_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Whether this service controls the user's own driftwm session."""
+
+    effective_env = os.environ if env is None else env
+    return effective_env.get("NOCA_SCREEN_BACKEND", "").strip() == "driftwm"
+
+
 def resolve_desktop_resource_key(
     *,
     platform_name: str | None = None,
@@ -169,6 +176,9 @@ def resolve_desktop_resource_key(
     effective_env = os.environ if env is None else env
 
     if system == "Linux":
+        if screen_backend_enabled(effective_env):
+            display = effective_env.get("WAYLAND_DISPLAY", "").strip()
+            return canonical_desktop_resource_key(f"wayland:{display}") if display else None
         display = effective_env.get("DISPLAY", "").strip()
         if not display:
             return None

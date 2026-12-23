@@ -11,7 +11,7 @@ import platform
 import threading
 import time
 from enum import Enum
-from typing import Callable, NamedTuple, Protocol
+from typing import Callable, Mapping, NamedTuple, Protocol
 
 from computer_controller.contracts.adapters import (
     ADAPTER_DISPATCH_EVENTS_MAX,
@@ -27,8 +27,10 @@ from computer_controller.core.physical_input import (
     PhysicalInputSession,
     physical_input_authority,
     resolve_desktop_resource_key,
+    screen_backend_enabled,
 )
 from computer_controller.core.visual_transforms import round_coordinate
+from computer_controller.platforms.linux.xkb_keymap import UsKeymap
 
 
 logger = logging.getLogger(__name__)
@@ -1692,6 +1694,173 @@ class _LinuxXTestBackend(_BaseBackend):
         return self._emit(self._x.KeyRelease, keycode)
 
 
+class _DriftwmBackend(_BaseBackend):
+    """Mouse and keyboard of the user's own driftwm session.
+
+    driftwm decides whether any of this counts. Asking it before each press
+    lets NOCA stop and say why, instead of acting into the void.
+    """
+
+    name = "driftwm"
+
+    _BUTTONS = {MouseButton.LEFT: 0x110, MouseButton.RIGHT: 0x111, MouseButton.MIDDLE: 0x112}
+    _MODIFIERS = {42: 1, 29: 4, 56: 8, 125: 64}
+    _LOCKS = {58: 2, 69: 16}
+    _WHEEL_STEP = 15 * 256
+    # Programs on X11 read a new keymap only after the key that needs it, so a
+    # spare key gets a new character only once its last press is this old.
+    _SPARE_IDLE_SECONDS = 0.25
+
+    def __init__(self, *, env: Mapping[str, str] | None = None, screen=None) -> None:
+        if screen is None:
+            module = importlib.import_module("computer_controller.platforms.linux.driftwm_screen")
+            screen = module.DriftwmScreen(os.environ if env is None else env)
+        self._screen = screen
+        self._lock = threading.RLock()
+        self._keymap = UsKeymap()
+        self._held_modifiers = 0
+        self._locked_modifiers = 0
+        self._spare_used: dict[int, float] = {}
+        connection = self._screen.connection
+        seat = connection.bind("wl_seat", 1)
+        pointers = connection.bind("zwlr_virtual_pointer_manager_v1", 1)
+        keyboards = connection.bind("zwp_virtual_keyboard_manager_v1", 1)
+        # The pointer comes first: it tells driftwm that this client's keyboard
+        # is under the user's control too.
+        self._pointer, self._keyboard = connection.new_id(), connection.new_id()
+        connection.request(pointers, 0, seat, self._pointer)
+        connection.request(keyboards, 0, seat, self._keyboard)
+        self._send_keymap()
+        connection.roundtrip()
+
+    def close(self) -> None:
+        self._screen.close()
+
+    def probe(self) -> bool:
+        with self._lock:
+            # _load_backend opens a new connection when this raises.
+            self._screen.connection.roundtrip()
+            self._screen.ipc.remote_input()
+            return True
+
+    def supports(
+        self, operation: str, *, keys: tuple[str, ...] = (), text: str | None = None
+    ) -> bool:
+        if operation in {"key_press", "hotkey", "hold_key"}:
+            return all(self._keymap.keycode(key) is not None for key in keys)
+        if operation == "type":
+            return text is not None and all(
+                (key := _LinuxXTestBackend._text_key(character)) is not None
+                and (self._keymap.keycode(key) is not None or self._keymap.can_bind(key))
+                for character in text
+            )
+        return operation in {"move", "scroll", "click", "mouse_down", "mouse_up", "drag"}
+
+    def screen_size(self) -> tuple[int, int]:
+        with self._lock:
+            layout = self._screen.layout()
+            return layout.width, layout.height
+
+    def pointer_position(self) -> tuple[int, int]:
+        with self._lock:
+            return self._screen.layout().root_point(*self._screen.ipc.cursor())
+
+    def _submit(self, *requests: tuple, always: bool = False) -> _SubmissionState:
+        """Send requests once driftwm says they count, and wait until it has them."""
+        with self._lock:
+            if not always and self._screen.ipc.remote_input() != "active":
+                return _SubmissionState.NOT_SUBMITTED
+            for request in requests:
+                self._screen.connection.request(*request)
+            self._screen.connection.roundtrip()
+            return _SubmissionState.SUBMITTED
+
+    @staticmethod
+    def _now() -> int:
+        return time.monotonic_ns() // 1_000_000
+
+    def move(self, x: int, y: int) -> _SubmissionState:
+        width, height = self.screen_size()
+        return self._submit(
+            (self._pointer, 1, self._now(), x, y, width, height), (self._pointer, 4)
+        )
+
+    def button_down(self, button: MouseButton) -> _SubmissionState:
+        return self._submit(
+            (self._pointer, 2, self._now(), self._BUTTONS[button], 1), (self._pointer, 4)
+        )
+
+    # A pause has already let go of everything, so a release always succeeds.
+    def button_up(self, button: MouseButton) -> _SubmissionState:
+        return self._submit(
+            (self._pointer, 2, self._now(), self._BUTTONS[button], 0),
+            (self._pointer, 4),
+            always=True,
+        )
+
+    def scroll(self, amount: int, *, horizontal: bool) -> _SubmissionState:
+        if amount == 0:
+            return _SubmissionState.NOT_SUBMITTED
+        # Positive is up here and down in Wayland; right is positive in both.
+        steps = amount if horizontal else -amount
+        axis = 1 if horizontal else 0
+        return self._submit(
+            (self._pointer, 5, 0),
+            (self._pointer, 7, self._now(), axis, steps * self._WHEEL_STEP, steps),
+            (self._pointer, 4),
+        )
+
+    def _send_keymap(self) -> None:
+        text = self._keymap.text + b"\0"
+        descriptor = os.memfd_create("noca-keymap", os.MFD_CLOEXEC)
+        try:
+            os.write(descriptor, text)
+            self._screen.connection.request(self._keyboard, 0, 1, len(text), fd=descriptor)
+        finally:
+            os.close(descriptor)
+
+    def _modifiers(self) -> tuple:
+        return (self._keyboard, 2, self._held_modifiers, 0, self._locked_modifiers, 0)
+
+    def key_down(self, key: str) -> _SubmissionState:
+        with self._lock:
+            if self._screen.ipc.remote_input() != "active":
+                return _SubmissionState.NOT_SUBMITTED
+            code = self._keymap.keycode(key)
+            if code is None:
+                if not self._keymap.can_bind(key):
+                    return _SubmissionState.NOT_SUBMITTED
+                code, changed = self._keymap.bind(key)
+                if changed:
+                    used = self._spare_used.get(code)
+                    if used is not None:
+                        idle = time.monotonic() - used
+                        time.sleep(max(0.0, self._SPARE_IDLE_SECONDS - idle))
+                    self._send_keymap()
+                self._spare_used[code] = time.monotonic()
+            requests = [(self._keyboard, 1, self._now(), code, 1)]
+            if code in self._MODIFIERS or code in self._LOCKS:
+                self._held_modifiers |= self._MODIFIERS.get(code, 0)
+                self._locked_modifiers ^= self._LOCKS.get(code, 0)
+                requests.append(self._modifiers())
+            return self._submit(*requests)
+
+    def key_up(self, key: str) -> _SubmissionState:
+        with self._lock:
+            code = self._keymap.keycode(key)
+            if code is None:
+                code = self._keymap.bound(key)
+            if code is None:
+                return _SubmissionState.NOT_SUBMITTED
+            if code in self._spare_used:
+                self._spare_used[code] = time.monotonic()
+            requests = [(self._keyboard, 1, self._now(), code, 0)]
+            if code in self._MODIFIERS:
+                self._held_modifiers &= ~self._MODIFIERS[code]
+                requests.append(self._modifiers())
+            return self._submit(*requests, always=True)
+
+
 class _MacQuartzBackend(_BaseBackend):
     name = "quartz"
 
@@ -2435,6 +2604,7 @@ class MacQuartzInputExecutor:
 
 
 _BACKEND_FACTORIES: dict[str, Callable[[], _InputBackend]] = {
+    "driftwm": _DriftwmBackend,
     "pyautogui": _PyAutoGUIBackend,
     "sendinput": _WindowsSendInputBackend,
     "xlib_xtest": _LinuxXTestBackend,
@@ -2499,6 +2669,9 @@ _DEFAULT_BACKEND_ORDER = {
 
 
 def _operation_order(operation: str) -> tuple[str, ...]:
+    if screen_backend_enabled():
+        # Any other backend would act through Xwayland, past the user's pause.
+        return ("driftwm",)
     return _BACKEND_ORDER.get(platform.system(), _DEFAULT_BACKEND_ORDER)[operation]
 
 
@@ -2554,6 +2727,8 @@ def _select_backend(
 
 
 def _require_pyautogui_backend() -> _InputBackend:
+    if screen_backend_enabled():
+        raise RuntimeError("PyAutoGUI is not used for the user's own screen")
     backend = _load_backend("pyautogui")
     if backend is None:
         raise RuntimeError("PyAutoGUI screen access is unavailable")
@@ -2594,10 +2769,12 @@ def get_physical_input_lock_status() -> dict[str, object]:
 def get_input_backend_status() -> dict[str, object]:
     """Probe backend availability and selection without emitting input."""
 
-    loaded_backends = {
-        name: _load_backend(name)
-        for name in ("sendinput", "xlib_xtest", "quartz", "pyautogui")
-    }
+    names = ("sendinput", "xlib_xtest", "quartz", "pyautogui")
+    if screen_backend_enabled():
+        loaded_backends = {name: None for name in names}
+        loaded_backends["driftwm"] = _load_backend("driftwm")
+    else:
+        loaded_backends = {name: _load_backend(name) for name in names}
     availability = {
         name: backend is not None for name, backend in loaded_backends.items()
     }
