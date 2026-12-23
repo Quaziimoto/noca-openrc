@@ -28,38 +28,38 @@
 ### Task 1: State machine
 
 **Files:** create `src/remote_input.rs`; modify `src/lib.rs`.
-**Produces:** `RemoteInputState::{Off, Active, Paused}`; `RemoteInput::{state, start, pause, resume, stop, toggle, note_activity, note_motion(dx, dy, now_ms)}`. Every method that can change the state returns `bool`: whether it changed.
+**Produces:** `RemoteInputState::{Off, Active, Paused}`; `RemoteInput::{state, is_active, start, pause, resume, stop, note_motion(dx, dy, now_ms)}`. Every method that can change the state returns `bool`: whether it changed.
 
-- [ ] Unit tests: starts off; pause and resume do nothing when off; activity pauses only when active; 9 px does not pause, 10 px does; 6 px, 501 ms, 6 px does not; toggle does nothing when off; stop works from any state.
-- [ ] Implement, run `cargo test --lib remote_input`, commit.
+- [x] Unit tests: starts off; pause and resume do nothing when off; activity pauses only when active; 9 px does not pause, 10 px does; 6 px, 501 ms, 6 px does not; resume does nothing when off; stop works from any state.
+- [x] Implement, run `cargo test --lib remote_input`, commit.
 
 ### Task 2: Virtual pointer, takeover and lock
 
 **Files:** create `src/state/remote_input.rs`, `src/tests/remote_input.rs`; modify `src/input/mod.rs`, `src/handlers/mod.rs`, `src/state/{mod,init}.rs`, `src/backend/udev.rs`, `src/tests/{mod,client}.rs`.
 **Consumes:** task 1. **Produces:** `DriftWm::{set_remote_input(RemoteInputCommand) -> Result<RemoteInputState, String>, is_remote_client(&ClientId) -> bool}`.
 
-- [ ] Fixture tests: motion and click reach the window only while active; a physical key pauses and releases a held button; motion after that is dropped; locking gives off; start while locked is an error; a client that dies holding a button leaves `held_buttons` empty.
-- [ ] Split `process_input_event` into the physical entry, which notes activity, and the shared dispatch the virtual pointer also uses. Run, commit.
+- [x] Fixture tests: motion and click reach the window only while active; a physical key pauses and releases a held button; motion after that is dropped; locking gives off; start while locked is an error; a client that dies holding a button leaves `held_buttons` empty.
+- [x] Split `process_input_event` into the physical entry, which notes activity, and the shared dispatch the virtual pointer also uses. Run, commit.
 
 ### Task 3: Virtual keyboard
 
 **Files:** modify `src/protocols/virtual_keyboard.rs`, `src/handlers/mod.rs`, `src/tests/remote_input.rs`.
 **Produces:** `VirtualKeyboardBindingHandler::accepts_virtual_keys(&self, &ClientId) -> bool`; `release_client_keys(state, seat, clients)`.
 
-- [ ] Fixture tests: a remote client's key is dropped when paused; a held key and modifier are released on pause; a keyboard of another client works in every state.
-- [ ] Implement, run, commit.
+- [x] Fixture tests: a remote client's key is dropped when paused; a held key and modifier are released on pause; a keyboard of another client works in every state.
+- [x] Implement, run, commit.
 
 ### Task 4: Command, shortcuts and marker
 
 **Files:** modify `src/ipc/{protocol,mod,client}.rs`, `src/config/{types,parse,display}.rs`, `src/input/actions.rs`, `config.reference.toml`, `docs/`; create `src/render/remote_frame.rs`.
 
-- [ ] Tests: IPC round trip for each command; both actions parse and are bound by default; the frame is orange when active, grey when paused, absent when off.
-- [ ] Implement, regenerate `docs/config.md` and `docs/cli.md`, run, commit.
+- [x] Tests: IPC round trip for each command; both actions parse and are bound by default; the frame is orange when active, grey when paused, absent when off.
+- [x] Implement, regenerate `docs/config.md` and `docs/cli.md`, run, commit.
 
 ### Task 5: Check it for real
 
-- [ ] `dev/scripts/ci-local`.
-- [ ] In `dev/scripts/nested`: a small test client moves and clicks in a terminal, with screenshots of active, paused and off.
+- [x] `dev/scripts/ci-local`.
+- [x] In `dev/scripts/nested`: a small test client moves and clicks in a terminal, with screenshots of active, paused and off.
 - [ ] Ask the user before installing. Keep the old binary as `driftwm.old`.
 
 ## Part 2 outline (its own plan, written once part 1 works)

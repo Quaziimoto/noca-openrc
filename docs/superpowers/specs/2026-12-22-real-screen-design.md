@@ -41,8 +41,8 @@ packages, or changes to how existing on-screen keyboards work.
 - Physical input while active pauses. Pointer motion counts once it adds up to 10 logical
   pixels within 500 ms, so a bumped desk does not pause. Releases do not count.
 - Pausing and stopping release every button and key the remote client holds.
-- `mod+ctrl+escape` runs `stop-remote-input`; `mod+ctrl+r` runs `toggle-remote-input`,
-  which switches between active and paused and does nothing when off.
+- `mod+ctrl+escape` runs `stop-remote-input`; `mod+ctrl+r` runs `resume-remote-input`,
+  which only continues after a pause. A pause key is not needed: any key pauses.
 - A 4 px frame round every output: orange while active, grey while paused.
 - Locking stops it. Starting while locked is an error. Switching to another VT pauses it.
 
