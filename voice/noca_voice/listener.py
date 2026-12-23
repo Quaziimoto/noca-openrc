@@ -121,6 +121,9 @@ class Listener:
         text = self._said()
         confirmed = self._confirmed
         command = self._phrase.command(text, anywhere=True)
+        # "Hey Noca, open ... Hey Noca, stop": the last one counts.
+        while command and (later := self._phrase.command(command, anywhere=True)) is not None:
+            command = later
         self._reset()
         if command is None:
             if not confirmed:

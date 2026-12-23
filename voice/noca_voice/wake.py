@@ -16,6 +16,8 @@ _LOOKALIKES = frozenset(
     "girl gun guns gain one more way not noah nora monica nobody "
     "took take taker token look like make made knock knocks".split()
 )
+# Spellings the recogniser uses for a name it does not know.
+_ALSO_HEARD = {"heynoca": ("heynova",)}
 _STOP = re.compile(r"(please )?(stop|stopped|stops|cancel|never ?mind|be quiet|shut up)( it| that| now| please)*")
 _YES = re.compile(
     r"(yes|yeah|yep|yup|sure|okay|ok|correct|please do|do it|go ahead|go for it)"
@@ -51,7 +53,9 @@ class WakePhrase:
             raise ValueError("the wake phrase needs at least two words, such as 'Hey Noca'")
         self.phrase = phrase
         self._words = len(words)
-        self._target = _sound("".join(words))
+        joined = "".join(words)
+        self._target = _sound(joined)
+        self._also = {_sound(other) for other in _ALSO_HEARD.get(joined, ())}
         self._refused = _LOOKALIKES - set(words)
         self._allowed = max(1, len(self._target) // 6)
         self._short = len(self._target) < 8
@@ -67,8 +71,8 @@ class WakePhrase:
                 if len(part) < count or self._refused & set(part):
                     continue
                 sound = _sound("".join(part))
-                distance = _distance(sound, self._target)
-                same = _consonants(sound) == _consonants(self._target)
+                distance = 0 if sound in self._also else _distance(sound, self._target)
+                same = sound in self._also or _consonants(sound) == _consonants(self._target)
                 # Vowels are heard loosely, consonants are not.
                 allowed = self._allowed + (same and sound[-1:] == self._target[-1:])
                 if (same or not self._short) and distance <= allowed and (best is None or distance < best[0]):

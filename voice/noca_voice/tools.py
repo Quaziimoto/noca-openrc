@@ -15,6 +15,7 @@ from PIL import Image
 from .control import Control, Refused
 
 VIEW_WIDTH = 1536
+FRESH_SECONDS = 25.0  # NOCA forgets a screenshot after 30.
 _DIRECTIONS = ["up", "down", "left", "right"]
 
 
@@ -47,6 +48,7 @@ class ScreenTools:
     def __init__(self, noca, control: Control, ask: Callable[[str, bool], str], *, settle: float = 0.6) -> None:
         self._noca, self._control, self._ask, self._settle = noca, control, ask, settle
         self._state_id: str | None = None
+        self._looked_at = 0.0
         self._monitors: list[tuple[int, int, int, int]] = []
         self._scales: list[float] = []
         self._browser: str | None = None
@@ -73,6 +75,7 @@ class ScreenTools:
 
     def _do_look(self, monitor: int | None = None) -> list[dict]:
         self._guard()
+        self._looked_at = time.monotonic()
         self._state_id, picture = self._noca.view()
         roots = self._send("computer", "GET", "/accessibility/windows")["data"]["roots"]
         displays = [root["bounds"] for root in roots if root["kind"] == "display"]
@@ -115,6 +118,8 @@ class ScreenTools:
     def _act(self, path: str, monitor: int | None, **body: Any) -> list[dict]:
         if self._state_id is None:
             raise Refused("Look first.")
+        if time.monotonic() - self._looked_at > FRESH_SECONDS:
+            return [_text("NOT done: your picture was too old. This is the screen now; try again."), *self._do_look()]
         self._send("computer", "POST", path, {"state_id": self._state_id, **body})
         time.sleep(self._settle)
         return self._do_look(monitor)

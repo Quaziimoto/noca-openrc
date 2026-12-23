@@ -20,7 +20,8 @@ _NOCA = [
     "HH AY1 N OW1 K AH0", "EY1 N OW1 K AH0", "HH EY1 N OW0 K AH0", "HH EY1 N AH0 K AH0",
     "HH EY1 N UW1 K AH0",
 ]  # fmt: skip
-_BOOST, _THRESHOLD = 1.5, 0.1
+# Sensitive on purpose: the recognised words decide in the end.
+_BOOST, _THRESHOLD, _PATHS = 2.0, 0.05, 16
 
 
 def pronunciations(phrase: str, lexicon: Path) -> list[str]:
@@ -52,7 +53,7 @@ class Engines:
         self._spotter = so.KeywordSpotter(
             tokens=str(folder / "tokens.txt"), encoder=str(folder / f"encoder-{part}.int8.onnx"),
             decoder=str(folder / f"decoder-{part}.onnx"), joiner=str(folder / f"joiner-{part}.int8.onnx"),
-            keywords_file=str(keywords), num_threads=1, max_active_paths=8,
+            keywords_file=str(keywords), num_threads=1, max_active_paths=_PATHS,
         )  # fmt: skip
         self._stream = self._spotter.create_stream()
         config = so.VadModelConfig()

@@ -27,7 +27,7 @@ class WakeTests(unittest.TestCase):
     def test_what_the_recogniser_really_wrote(self):
         for text, rest in {
             "Hey Noka.": "", "Heinoka.": "", "Hinoka stop.": "stop", "He no ka stop.": "stop",
-            "A noca": "", "Hey Nuka, stop": "stop",
+            "A noca": "", "Hey Nova, stop.": "stop", "Hey Nuka, stop": "stop",
             "Hey Noka, open my browser and look up the weather.": "open my browser and look up the weather",
         }.items():  # fmt: skip
             self.assertEqual(NOCA.command(text), rest, text)
@@ -95,6 +95,13 @@ class ListenerTests(unittest.TestCase):
         self.play(1, 2)
         self.play(0, 1)
         self.assertEqual(self.events[1:], [("command", "open my mail")])
+
+    def test_the_last_phrase_in_one_breath_counts(self):
+        self.speech.texts = ["Hey Noka", "Hey Noka, look at the screen. Hey Noga, stop"]
+        self.spot()
+        self.play(1, 2)
+        self.play(0, 1)
+        self.assertEqual(self.events[1:], [("command", "stop")])
 
     def test_the_request_may_come_after_a_pause(self):
         self.speech.texts = ["Hey Noka", "Hey Noka.", "Open my mail."]
@@ -297,6 +304,15 @@ class ToolTests(unittest.TestCase):
         result = self.rpc("type_text", text="x")
         self.assertTrue(result["isError"])
         self.assertIn("paused_by_user", result["content"][0]["text"])
+
+    def test_an_old_picture_is_never_acted_on(self):
+        self.rpc("look")
+        self.tools._looked_at -= 26
+        result = self.rpc("click", monitor=1, x=1, y=1)
+        self.assertIn("NOT done", result["content"][0]["text"])
+        self.assertNotIn("/mouse/click", [path for path, _ in self.noca.sent])
+        self.rpc("click", monitor=1, x=1, y=1)
+        self.assertIn("/mouse/click", [path for path, _ in self.noca.sent])
 
     def test_only_web_addresses_open(self):
         self.assertTrue(self.rpc("browser_open", url="file:///etc/passwd")["isError"])
