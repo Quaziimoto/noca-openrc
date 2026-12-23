@@ -1,0 +1,474 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NOCA OpenRC port contributors
+# SPDX-License-Identifier: Apache-2.0
+
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from noca_voice.agent import Agent, command, environment
+from noca_voice.assistant import Assistant
+from noca_voice.control import Control, Refused
+from noca_voice.listener import BLOCK, RATE, Listener
+from noca_voice.tools import TOOLS, ScreenTools, answer
+from noca_voice.wake import WakePhrase, is_stop, is_yes
+
+NOCA = WakePhrase("Hey Noca")
+
+
+class WakeTests(unittest.TestCase):
+    def test_what_the_recogniser_really_wrote(self):
+        for text, rest in {
+            "Hey Noka.": "", "Heinoka.": "", "Hinoka stop.": "stop", "He no ka stop.": "stop",
+            "A noca": "", "Hey Nuka, stop": "stop",
+            "Hey Noka, open my browser and look up the weather.": "open my browser and look up the weather",
+        }.items():  # fmt: skip
+            self.assertEqual(NOCA.command(text), rest, text)
+
+    def test_lookalikes_are_refused(self):
+        for text in ("Hey, no car is coming.", "Hey Monica, how are you?", "Hey Noah, call me later.", "Okay, no cap.",
+                     "Hey, no calls today.", "They know Carl from work.", "He took a mocha.", "Hey, not a chance.", "Hinoa, call me later.", "Hey Nick, stop.", ""):  # fmt: skip
+            self.assertIsNone(NOCA.command(text, anywhere=True), text)
+
+    def test_the_phrase_counts_only_at_the_start_unless_asked(self):
+        text = "And then I said hey Noka, stop"
+        self.assertIsNone(NOCA.command(text))
+        self.assertEqual(NOCA.command(text, anywhere=True), "stop")
+
+    def test_other_names(self):
+        self.assertEqual(WakePhrase("Hey Computer").command("Hey computer, open mail"), "open mail")
+        with self.assertRaises(ValueError):
+            WakePhrase("Noca")
+
+    def test_stop(self):
+        for text in ("stop", "Stop it.", "please stop now", "never mind", "Cancel that."):
+            self.assertTrue(is_stop(text), text)
+        for text in ("stop the music", "start", "open the bus stop page", ""):
+            self.assertFalse(is_stop(text), text)
+
+    def test_only_a_clear_yes_is_a_yes(self):
+        for text in ("Yes.", "yeah, go ahead", "Yes please", "Sure, do it", "Okay."):
+            self.assertTrue(is_yes(text), text)
+        for text in (None, "", "No.", "Yes, no, wait", "not yet", "yes but change the title", "hmm", "don't do it", "yesterday"):
+            self.assertFalse(is_yes(text), text)
+
+
+class FakeSpeech:
+    """Blocks carry their meaning: 0 silence, 1 speech, 2 speech with the phrase."""
+
+    def __init__(self):
+        self.texts = []
+
+    def spotted(self, block):
+        return block[0] == 2
+
+    def speaking(self, block):
+        return block[0] > 0
+
+    def text(self, samples):
+        return self.texts.pop(0)
+
+
+class ListenerTests(unittest.TestCase):
+    def setUp(self):
+        self.speech, self.events = FakeSpeech(), []
+        self.listener = Listener(self.speech, NOCA, lambda *event: self.events.append(event))
+
+    def play(self, value, seconds):
+        for _ in range(round(seconds * RATE / BLOCK)):
+            self.listener.feed(np.full(BLOCK, value, np.float32))
+
+    def spot(self):
+        self.listener.feed(np.full(BLOCK, 2, np.float32))
+
+    def test_a_request_in_one_breath(self):
+        self.speech.texts = ["Hey Noka", "Hey Noka, open my mail."]
+        self.spot()
+        self.assertEqual(self.events, [("wake", "")])
+        self.play(1, 2)
+        self.play(0, 1)
+        self.assertEqual(self.events[1:], [("command", "open my mail")])
+
+    def test_the_request_may_come_after_a_pause(self):
+        self.speech.texts = ["Hey Noka", "Hey Noka.", "Open my mail."]
+        self.spot()
+        self.play(0, 3)
+        self.play(1, 1)
+        self.play(0, 1)
+        self.assertEqual(self.events, [("wake", ""), ("command", "Open my mail.")])
+
+    def test_the_name_alone_times_out(self):
+        self.speech.texts = ["Hey Noka", "Hey Noka."]
+        self.spot()
+        self.play(0, 9)
+        self.assertEqual(self.events, [("wake", ""), ("missed", "")])
+
+    def test_a_lookalike_does_nothing(self):
+        self.speech.texts = ["Hey no car", "Hey, no car is coming."]
+        self.spot()
+        self.play(1, 1)
+        self.play(0, 2)
+        self.assertEqual(self.events, [])
+
+    def test_speech_without_the_phrase_is_never_recognised(self):
+        self.play(1, 30)  # FakeSpeech.text would raise.
+        self.assertEqual(self.events, [])
+
+    def test_answers(self):
+        self.speech.texts = ["Yes."]
+        self.listener.expect_answer(20)
+        self.play(0, 5)
+        self.play(1, 0.5)
+        self.play(0, 1)
+        self.assertEqual(self.events, [("answer", "Yes.")])
+        self.listener.expect_answer(20)
+        self.play(0, 19)
+        self.assertEqual(len(self.events), 1)
+        self.play(0, 2)
+        self.assertEqual(self.events[1:], [("answer", None)])
+
+    def test_stop_works_while_an_answer_is_expected(self):
+        self.speech.texts = ["Hey Noka", "Hey Noka stop."]
+        self.listener.expect_answer(20)
+        self.play(0, 1)
+        self.spot()
+        self.play(0, 1)
+        self.assertEqual(self.events, [("wake", ""), ("command", "stop")])
+
+    def test_an_endless_sentence_ends(self):
+        self.speech.texts = ["Hey Noka", "Hey Noka, blah"]
+        self.spot()
+        self.play(1, 21)
+        self.assertEqual(self.events[-1], ("command", "blah"))
+
+
+class FakeSwitch:
+    def __init__(self, state="off", locked=False):
+        self.value, self.locked = state, locked
+
+    def state(self):
+        return self.value
+
+    def start(self):
+        if self.locked:
+            raise RuntimeError("locked")
+        self.value = "active"
+
+    def stop(self):
+        self.value = "off"
+
+
+class ControlTests(unittest.TestCase):
+    def test_the_phrase_gives_control_and_the_end_returns_it(self):
+        switch = FakeSwitch()
+        control = Control(switch)
+        self.assertIsNone(control.begin())
+        control.check(control.current())
+        self.assertTrue(control.end())
+        self.assertEqual(switch.value, "off")
+
+    def test_a_hand_pause_and_a_lock_are_respected(self):
+        switch = FakeSwitch("paused")
+        self.assertIn("paused", Control(switch).begin())
+        self.assertEqual(switch.value, "paused")
+        self.assertIn("locked", Control(FakeSwitch(locked=True)).begin())
+
+    def test_an_old_task_can_never_act_again(self):
+        control = Control(FakeSwitch())
+        control.begin()
+        old = control.current()
+        control.end()
+        control.begin()
+        with self.assertRaises(Refused):
+            control.check(old)
+        control.check(control.current())
+
+    def test_a_pause_is_waited_out(self):
+        switch, waits = FakeSwitch(), []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            if len(waits) == 3:
+                switch.value = "active"
+
+        control = Control(switch, sleep=sleep)
+        control.begin()
+        switch.value = "paused"
+        control.check(control.current())
+        self.assertEqual(len(waits), 3)
+
+    def test_a_long_pause_and_a_stop_during_a_pause_refuse(self):
+        switch = FakeSwitch()
+        control = Control(switch, resume_wait=1, sleep=lambda _: None)
+        control.begin()
+        switch.value = "paused"
+        with self.assertRaisesRegex(Refused, "paused"):
+            control.check(control.current())
+        control = Control(switch, sleep=lambda _: control.end())
+        switch.value = "off"
+        control.begin()
+        switch.value = "paused"
+        with self.assertRaisesRegex(Refused, "stopped"):
+            control.check(control.current())
+
+
+class FakeNoca:
+    def __init__(self):
+        self.sent, self.views = [], 0
+        self.answers = {}
+
+    def view(self):
+        self.views += 1
+        return f"state-{self.views}", Image.new("RGB", (3840, 1080), "red")
+
+    def send(self, service, method, path, body):
+        self.sent.append((path, body))
+        if path == "/accessibility/windows":
+            def root(kind, x, width, **more):
+                return {"kind": kind, "bounds": {"x": x, "y": 0, "width": width, "height": 1080}, **more}
+            return 200, {"ok": True, "data": {"roots": [
+                root("desktop", 0, 3840), root("display", 1920, 1920), root("display", 0, 1920),
+                root("window", 2000, 400, app_name="mail", title="Inbox", focused=True),
+            ]}}  # fmt: skip
+        return self.answers.get(path, (200, {"ok": True}))
+
+
+class ToolTests(unittest.TestCase):
+    def setUp(self):
+        self.noca, self.switch = FakeNoca(), FakeSwitch()
+        self.control = Control(self.switch, resume_wait=0)
+        self.control.begin()
+        self.tools = ScreenTools(self.noca, self.control, lambda question, yes_no: "The user said yes.", settle=0)
+
+    def rpc(self, name, **arguments):
+        message = {"id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+        return answer(self.tools, message)["result"]
+
+    def test_look_gives_one_picture_per_monitor(self):
+        content = self.rpc("look")["content"]
+        self.assertEqual([item["type"] for item in content], ["text", "text", "image", "text", "image"])
+        self.assertIn('"monitor": 2', content[0]["text"])
+        self.assertIn("1536x864", content[1]["text"])
+
+    def test_clicks_land_on_the_right_monitor_and_pixel(self):
+        self.rpc("look")
+        self.assertNotIn("isError", self.rpc("click", monitor=2, x=768, y=432))
+        path, body = next(item for item in self.noca.sent if item[0] == "/mouse/click")
+        self.assertEqual(body["state_id"], "state-1")
+        self.assertEqual(body["target"], {"point": {"space": "capture_px", "x": 2880, "y": 540}})
+        for wrong in ({"monitor": 3, "x": 1, "y": 1}, {"monitor": 1, "x": 1600, "y": 1}):
+            self.assertTrue(self.rpc("click", **wrong)["isError"])
+
+    def test_nothing_happens_without_control(self):
+        self.rpc("look")
+        for state in ("paused", "off"):
+            self.switch.value = state
+            self.noca.sent.clear()
+            for name, arguments in (
+                ("click", {"monitor": 1, "x": 1, "y": 1}), ("type_text", {"text": "x"}), ("look", {}),
+                ("browser_open", {"url": "https://example.com"}),
+            ):  # fmt: skip
+                self.assertTrue(self.rpc(name, **arguments)["isError"], name)
+            self.assertEqual(self.noca.sent, [])
+
+    def test_a_stop_in_the_middle_of_a_tool_ends_it(self):
+        self.noca.answers["/session/initiate"] = (200, {"session_id": "7"})
+        send = self.noca.send
+
+        def stop_after_first(service, method, path, body):
+            result = send(service, method, path, body)
+            self.control.end()
+            return result
+
+        self.noca.send = stop_after_first
+        self.assertTrue(self.rpc("browser_open", url="https://example.com")["isError"])
+        self.assertEqual([path for path, _ in self.noca.sent], ["/session/initiate"])
+
+    def test_refusals_reach_claude(self):
+        self.rpc("look")
+        self.noca.answers["/keyboard/type"] = (409, {"ok": False, "error": {"code": "paused_by_user"}})
+        result = self.rpc("type_text", text="x")
+        self.assertTrue(result["isError"])
+        self.assertIn("paused_by_user", result["content"][0]["text"])
+
+    def test_only_web_addresses_open(self):
+        self.assertTrue(self.rpc("browser_open", url="file:///etc/passwd")["isError"])
+        self.assertEqual(self.noca.sent, [])
+
+    def test_there_is_no_terminal(self):
+        self.assertFalse([name for name, _, _ in TOOLS if "terminal" in name or "command" in name or "file" in name])
+        reply = answer(self.tools, {"id": 1, "method": "tools/call", "params": {"name": "terminal"}})
+        self.assertIn("error", reply)
+
+
+CLAUDE = """
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "control_request":
+        print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True}), flush=True)
+        continue
+    text = message["message"]["content"]
+    if text == "die": sys.exit(1)
+    if text != "hang": print(json.dumps({"type": "result", "subtype": "success", "result": "did " + text}), flush=True)
+"""
+
+
+class AgentTests(unittest.TestCase):
+    def setUp(self):
+        self.results = []
+        self.agent = Agent([sys.executable, "-c", CLAUDE], tempfile.gettempdir(), lambda *r: self.results.append(r), log=None)
+        self.addCleanup(self.agent.close)
+
+    def wait(self, count):
+        deadline = time.monotonic() + 5
+        while len(self.results) < count and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(self.results), count)
+
+    def test_requests_interrupts_and_crashes(self):
+        self.agent.ask("one")
+        self.wait(1)
+        self.agent.ask("hang")
+        self.agent.interrupt()
+        self.agent.ask("two")
+        self.wait(3)
+        self.agent.ask("die")
+        self.wait(4)
+        self.agent.ask("three")
+        self.wait(5)
+        self.assertEqual([r for r in self.results if r[1]], [("did one", True), ("did two", True), ("did three", True)])
+
+    def test_claude_gets_only_our_tools(self):
+        line = command(["python", "-m", "noca_voice", "bridge", "/s"], "Noca", None)
+        self.assertEqual(line[line.index("--tools") + 1], "")
+        self.assertEqual(line[line.index("--allowedTools") + 1], "mcp__noca")
+        self.assertEqual(line[line.index("--setting-sources") + 1], "")
+        self.assertIn("--strict-mcp-config", line)
+        self.assertIn("--no-session-persistence", line)
+        self.assertEqual(environment({"CLAUDECODE": "1", "CLAUDE_CODE_X": "1", "HOME": "/h"}), {"HOME": "/h"})
+
+
+class FakeVoice:
+    def __init__(self):
+        self.said, self.silenced = [], 0
+
+    def say(self, text):
+        self.said.append(text)
+
+    def chime(self, up=True):
+        pass
+
+    def silence(self):
+        self.silenced += 1
+
+
+class FakeAgent:
+    def __init__(self, done):
+        self.done, self.asked, self.interrupted = done, [], 0
+
+    def ask(self, text):
+        self.asked.append(text)
+
+    def interrupt(self):
+        self.interrupted += 1
+
+
+class FakeLabel:
+    def __init__(self):
+        self.shown = []
+
+    def show(self, *item):
+        self.shown.append(item)
+
+
+class AssistantTests(unittest.TestCase):
+    def setUp(self):
+        self.switch, self.voice, self.label = FakeSwitch(), FakeVoice(), FakeLabel()
+        self.control = Control(self.switch)
+        self.assistant = Assistant(NOCA, self.control, self.voice, self.label, FakeAgent)
+        self.assistant.listener = Listener(FakeSpeech(), NOCA, self.assistant.heard)
+        self.agent = self.assistant.agent
+
+    def until(self, condition):
+        deadline = time.monotonic() + 5
+        while not condition() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertTrue(condition())
+
+    def test_a_whole_task(self):
+        self.assistant.heard("command", "open mail")
+        self.until(lambda: self.agent.asked == ["open mail"])
+        self.assertEqual(self.switch.value, "active")
+        self.agent.done("Your mail is open.", True)
+        self.until(lambda: self.voice.said == ["Your mail is open."])
+        self.assertEqual(self.switch.value, "off")
+        self.until(lambda: self.label.shown[-1][0] == "listening")
+
+    def test_stop_takes_control_away_before_anything_else(self):
+        self.assistant.heard("command", "open mail")
+        self.until(lambda: self.agent.asked)
+        self.agent.interrupt = lambda: self.assertEqual(self.switch.value, "off")
+        self.assistant.heard("command", "stop")
+        self.agent.done("too late", True)
+        self.until(lambda: self.voice.said == ["Stopped."])
+
+    def test_the_stop_shortcut_ends_the_task(self):
+        self.assistant.heard("command", "open mail")
+        self.until(lambda: self.agent.asked)
+        self.switch.value = "off"
+        self.assistant.watch()
+        self.assertEqual(self.agent.interrupted, 1)
+        self.assertFalse(self.control.working)
+
+    def test_a_hand_pause_is_shown_and_not_undone_by_voice(self):
+        self.assistant.heard("command", "open mail")
+        self.until(lambda: self.agent.asked)
+        self.switch.value = "paused"
+        self.assistant.watch()
+        self.assertEqual(self.label.shown[-1][0], "paused")
+        self.assistant.heard("command", "go on")
+        self.assertEqual(self.switch.value, "paused")
+        self.assertEqual(self.agent.asked, ["open mail"])
+
+    def ask(self, reply, yes_no=True):
+        self.assistant.heard("command", "send it")
+        found = []
+        thread = threading.Thread(target=lambda: found.append(self.assistant.ask("Send this to Dana?", yes_no)))
+        thread.start()
+        self.until(lambda: self.voice.said and self.assistant.listener._answer_wait is not None)
+        reply()
+        thread.join(5)
+        return found[0]
+
+    def test_yes(self):
+        self.assertEqual(self.ask(lambda: self.assistant.heard("answer", "Yes.")), "The user said yes.")
+
+    def test_silence_is_a_no(self):
+        self.assertIn("NOT", self.ask(lambda: self.assistant.heard("answer", None)))
+
+    def test_stop_instead_of_an_answer(self):
+        self.assertIn("NOT", self.ask(lambda: self.assistant.heard("command", "stop")))
+        self.assertEqual(self.switch.value, "off")
+
+    def test_an_open_question(self):
+        self.assertEqual(self.ask(lambda: self.assistant.heard("answer", "The blue one"), False), "The user said: The blue one")
+
+
+class LabelTests(unittest.TestCase):
+    def test_long_text_is_cut(self):
+        from noca_voice.desktop import draw_label
+
+        self.assertLess(draw_label("working", "Working", "word " * 300).height, 140)
+        self.assertIsInstance(draw_label("listening", 'Say "Hey Noca"'), Image.Image)
+
+
+if __name__ == "__main__":
+    unittest.main()

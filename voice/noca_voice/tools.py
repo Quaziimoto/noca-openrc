@@ -1,0 +1,214 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NOCA OpenRC port contributors
+# SPDX-License-Identifier: Apache-2.0
+
+"""The only things the voice session of Claude can do, as an MCP tool server."""
+
+import base64
+import io
+import json
+import time
+from collections.abc import Callable
+from typing import Any
+
+from PIL import Image
+
+from .control import Control, Refused
+
+VIEW_WIDTH = 1536
+_DIRECTIONS = ["up", "down", "left", "right"]
+
+
+def _schema(required: str = "", **properties: dict) -> dict:
+    return {"type": "object", "properties": properties, "required": required.split(), "additionalProperties": False}
+
+
+_INT, _TEXT = {"type": "integer"}, {"type": "string"}
+_AT = {"monitor": {**_INT, "description": "Monitor number from look"}, "x": _INT, "y": _INT}
+_AFTER = " Coordinates are pixels in that monitor's latest picture. Returns a new picture."
+TOOLS = [
+    ("look", "See the screen: one picture per monitor, and the open windows.", _schema(monitor=_INT)),
+    ("click", "Click." + _AFTER, _schema("monitor x y", **_AT, button={"enum": ["left", "right", "middle"]}, count={"enum": [1, 2, 3]})),
+    ("drag", "Drag with the left button on one monitor." + _AFTER, _schema("monitor x y to_x to_y", **_AT, to_x=_INT, to_y=_INT)),
+    ("scroll", "Scroll at a point." + _AFTER, _schema("monitor x y direction", **_AT, direction={"enum": _DIRECTIONS}, amount={"type": "integer", "minimum": 1, "maximum": 20})),
+    ("type_text", "Type into the focused window. Look first: it must be the right one.", _schema("text", text=_TEXT)),
+    ("press_keys", "Press one key or a chord, such as ['enter'] or ['ctrl','l'].", _schema("keys", keys={"type": "array", "items": _TEXT, "minItems": 1, "maxItems": 4})),
+    ("wait", "Wait for the screen to change, then look.", _schema("seconds", seconds={"type": "number", "minimum": 0.2, "maximum": 10})),
+    ("browser_open", "Open a web address in NOCA's own browser window. Best for looking things up.", _schema("url", url=_TEXT)),
+    ("browser_read", "Read the text and numbered elements of the page in NOCA's browser.", _schema()),
+    ("browser_click", "Click a numbered element in NOCA's browser.", _schema("index", index=_INT)),
+    ("browser_type", "Type into a numbered element in NOCA's browser.", _schema("index text", index=_INT, text=_TEXT)),
+    ("ask_user", "Ask the user aloud and wait for the spoken answer. Required, with yes_no, before sending, buying, deleting or anything else hard to undo.", _schema("question yes_no", question=_TEXT, yes_no={"type": "boolean"})),
+]
+
+
+class ScreenTools:
+    """`send(service, method, path, body)` and `view()` reach NOCA through the sandbox."""
+
+    def __init__(self, noca, control: Control, ask: Callable[[str, bool], str], *, settle: float = 0.6) -> None:
+        self._noca, self._control, self._ask, self._settle = noca, control, ask, settle
+        self._state_id: str | None = None
+        self._monitors: list[tuple[int, int, int, int]] = []
+        self._scales: list[float] = []
+        self._browser: str | None = None
+
+    def call(self, name: str, arguments: dict[str, Any]) -> list[dict]:
+        task = self._control.current()
+        self._control.check(task)
+        if name == "ask_user":
+            answer = self._ask(arguments["question"], arguments["yes_no"])
+            self._control.check(task)
+            return [_text(answer)]
+        handler = getattr(self, f"_do_{name}")
+        self._guard = lambda: self._control.check(task)
+        return handler(**arguments)
+
+    def _send(self, service: str, method: str, path: str, body: dict | None = None) -> dict:
+        self._guard()
+        status, answer = self._noca.send(service, method, path, body)
+        if status != 200 or answer.get("ok") is False or answer.get("success") is False:
+            raise Refused(f"NOCA refused: {json.dumps(answer.get('error') or answer)[:600]}")
+        return answer
+
+    # -- the screen
+
+    def _do_look(self, monitor: int | None = None) -> list[dict]:
+        self._guard()
+        self._state_id, picture = self._noca.view()
+        roots = self._send("computer", "GET", "/accessibility/windows")["data"]["roots"]
+        displays = [root["bounds"] for root in roots if root["kind"] == "display"]
+        self._monitors = sorted(
+            (int(b["x"]), int(b["y"]), int(b["width"]), int(b["height"])) for b in displays
+        ) or [(0, 0, *picture.size)]
+        self._scales = [min(1.0, VIEW_WIDTH / width) for _, _, width, _ in self._monitors]
+        content = [_text("Windows: " + json.dumps(self._windows(roots)))]
+        for index, (x, y, width, height) in enumerate(self._monitors, 1):
+            if monitor in (None, index):
+                scale = self._scales[index - 1]
+                view = picture.crop((x, y, x + width, y + height)).convert("RGB")
+                view = view.resize((round(width * scale), round(height * scale)), Image.LANCZOS)
+                content += [_text(f"Monitor {index}, {view.width}x{view.height}:"), _picture(view)]
+        return content
+
+    def _windows(self, roots: list[dict]) -> list[dict]:
+        found = []
+        for root in roots:
+            if root["kind"] != "window":
+                continue
+            b = root["bounds"]
+            x, y = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+            where = next(
+                (i for i, (left, top, w, h) in enumerate(self._monitors, 1) if left <= x < left + w and top <= y < top + h),
+                None,
+            )
+            found.append({"app": root.get("app_name"), "title": root.get("title"), "monitor": where, "focused": root.get("focused")})
+        return found
+
+    def _point(self, monitor: int, x: int, y: int) -> dict:
+        if not 1 <= monitor <= len(self._monitors):
+            raise Refused("Look first, then use a monitor number from the answer.")
+        left, top, width, height = self._monitors[monitor - 1]
+        scale = self._scales[monitor - 1]
+        if not (0 <= x < width * scale and 0 <= y < height * scale):
+            raise Refused("That point is outside the picture.")
+        return {"point": {"space": "capture_px", "x": left + int((x + 0.5) / scale), "y": top + int((y + 0.5) / scale)}}
+
+    def _act(self, path: str, monitor: int | None, **body: Any) -> list[dict]:
+        if self._state_id is None:
+            raise Refused("Look first.")
+        self._send("computer", "POST", path, {"state_id": self._state_id, **body})
+        time.sleep(self._settle)
+        return self._do_look(monitor)
+
+    def _do_click(self, monitor: int, x: int, y: int, button: str = "left", count: int = 1) -> list[dict]:
+        return self._act("/mouse/click", monitor, target=self._point(monitor, x, y), button=button, count=count)
+
+    def _do_drag(self, monitor: int, x: int, y: int, to_x: int, to_y: int) -> list[dict]:
+        start, end = self._point(monitor, x, y), self._point(monitor, to_x, to_y)
+        return self._act("/mouse/drag", monitor, **{"from": start, "to": end})
+
+    def _do_scroll(self, monitor: int, x: int, y: int, direction: str, amount: int = 5) -> list[dict]:
+        return self._act("/mouse/scroll", monitor, target=self._point(monitor, x, y), direction=direction, amount=amount)
+
+    def _do_type_text(self, text: str) -> list[dict]:
+        return self._act("/keyboard/type", None, target={"focused": True}, text=text)
+
+    def _do_press_keys(self, keys: list[str]) -> list[dict]:
+        if len(keys) == 1:
+            return self._act("/keyboard/keyPress", None, target={"focused": True}, key=keys[0])
+        return self._act("/keyboard/hotkey", None, target={"focused": True}, keys=keys)
+
+    def _do_wait(self, seconds: float) -> list[dict]:
+        time.sleep(min(10.0, max(0.2, seconds)))
+        return self._do_look()
+
+    # -- NOCA's browser
+
+    def _page(self, path: str, **body: Any) -> dict:
+        if self._browser is None:
+            self._browser = self._send("browser", "POST", "/session/initiate", {"browser_args": []})["session_id"]
+        try:
+            return self._send("browser", "POST", path, {"session_id": self._browser, **body})
+        except Refused:
+            self._browser = None
+            raise
+
+    def _do_browser_open(self, url: str) -> list[dict]:
+        if not url.lower().startswith(("http://", "https://")):
+            raise Refused("Only http and https addresses.")
+        self._page("/navigation/go_to_url", url=url)
+        time.sleep(self._settle)
+        return self._do_browser_read()
+
+    def _do_browser_read(self) -> list[dict]:
+        state = self._page("/state/get_current_state")
+        page = self._page("/state/get_page_content")
+        for answer in (state, page):
+            for key in ("session_id", "screenshot"):
+                answer.pop(key, None)
+        return [_text(json.dumps(state, ensure_ascii=False)[:12000]), _text(json.dumps(page, ensure_ascii=False)[:12000])]
+
+    def _do_browser_click(self, index: int) -> list[dict]:
+        self._page("/interaction/click_element", index=index)
+        time.sleep(self._settle)
+        return self._do_browser_read()
+
+    def _do_browser_type(self, index: int, text: str) -> list[dict]:
+        self._page("/interaction/input_text", index=index, text=text)
+        return self._do_browser_read()
+
+
+def _text(text: str) -> dict:
+    return {"type": "text", "text": text}
+
+
+def _picture(image: Image.Image) -> dict:
+    data = io.BytesIO()
+    image.save(data, "JPEG", quality=85)
+    return {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(data.getvalue()).decode()}
+
+
+def answer(tools: ScreenTools, message: dict) -> dict | None:
+    """Handle one MCP message. Notifications have no answer."""
+    if "id" not in message:
+        return None
+    method, params = message.get("method"), message.get("params") or {}
+    if method == "initialize":
+        result: dict = {
+            "protocolVersion": params.get("protocolVersion", "2025-06-18"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "noca", "version": "1"},
+        }
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": [{"name": n, "description": d, "inputSchema": s} for n, d, s in TOOLS]}
+    elif method == "tools/call" and params.get("name") in {name for name, _, _ in TOOLS}:
+        try:
+            result = {"content": tools.call(params["name"], params.get("arguments") or {})}
+        except Refused as error:
+            result = {"content": [_text(str(error))], "isError": True}
+        except Exception as error:  # The session must survive one failed action.
+            result = {"content": [_text(f"Failed: {type(error).__name__}: {error}"[:600])], "isError": True}
+    else:
+        return {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32601, "message": "not supported"}}
+    return {"jsonrpc": "2.0", "id": message["id"], "result": result}
