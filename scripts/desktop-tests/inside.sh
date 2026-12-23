@@ -16,7 +16,7 @@ case $desktop in
   labwc)
     backend=wlroots
     labwc -s /tmp/say.sh > /tmp/log 2>&1 & ;;
-  hyprland|niri)
+  hyprland|niri|driftwm)
     # Neither starts without a screen, so each gets a window in a labwc without one.
     WLR_RENDERER=gles2 WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128 WLR_HEADLESS_OUTPUTS=1 labwc > /tmp/host 2>&1 &
     for _ in $(seq 50); do [ -S $XDG_RUNTIME_DIR/wayland-0 ] && break; sleep 0.1; done
@@ -25,6 +25,13 @@ case $desktop in
     if [ $desktop = niri ]; then
       printf 'spawn-at-startup "/tmp/say.sh"\nhotkey-overlay { skip-at-startup; }\n' > /tmp/niri.kdl
       niri -c /tmp/niri.kdl > /tmp/log 2>&1 &
+    elif [ $desktop = driftwm ]; then
+      # Its own binary, from outside the container. The host around it is the user's hand.
+      LD_LIBRARY_PATH=/opt/driftlibs /opt/driftwm --backend winit > /tmp/log 2>&1 &
+      for _ in $(seq 60); do [ -S $XDG_RUNTIME_DIR/driftwm/ipc-wayland-1.sock ] && break; sleep 0.1; done
+      export OUTER_DISPLAY=wayland-0 WAYLAND_DISPLAY=wayland-1
+      sleep 1
+      /tmp/say.sh
     else
       Hyprland > /tmp/log 2>&1 &
       for _ in $(seq 60); do

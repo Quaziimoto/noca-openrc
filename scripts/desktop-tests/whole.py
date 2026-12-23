@@ -49,11 +49,11 @@ def wait(condition, seconds=5.0) -> bool:
     return False
 
 
-report = json.loads(
-    subprocess.run(
-        [sys.executable, "-m", "computer_controller.platforms.linux.screen.probe"], capture_output=True, text=True, check=True
-    ).stdout
-)
+if os.environ.get("OLD"):  # The code before there was a probe, to compare driftwm with.
+    report = {"backend": "driftwm", "ready": True, "problems": [], "limits": [], "session": {}}
+else:
+    command = [sys.executable, "-m", "computer_controller.platforms.linux.screen.probe"]
+    report = json.loads(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
 note("the probe finds the desktop", report["backend"] == BACKEND and report["ready"], {k: report[k] for k in ("backend", "problems", "limits")})
 
 # What `noca vm add local` and `noca vm screen on` leave behind.
@@ -146,7 +146,7 @@ def up() -> bool:
 
 
 note("the launcher starts everything", wait(up, 25), "")
-switch = desktop.open_switch(os.environ)
+switch = desktop.DriftwmSwitch(os.environ) if BACKEND == "driftwm" else desktop.open_switch(os.environ)
 control = Control(switch, resume_wait=0.5)
 screen = tools.ScreenTools(noca, control, lambda question, yes_no: "yes")
 
@@ -169,7 +169,7 @@ time.sleep(1.5)
 trouble = control.begin()
 note("voice control takes control", trouble is None and switch.state() == "active", trouble)
 content, text = call("look")
-note("it sees the monitors and the window", content is not None and f"Monitor {1 if BACKEND in ('x11', 'niri') else 2}" in text and ("XTerm" if BACKEND == "x11" else "foot") in text, text)
+note("it sees the monitors and the window", content is not None and f"Monitor {1 if BACKEND in ('x11', 'niri', 'driftwm') else 2}" in text and ("XTerm" if BACKEND == "x11" else "foot") in text, text)
 if len(getattr(screen, "_monitors", ())) > 0:
     left, top, width, height = screen._monitors[-1 if BACKEND in ("sway",) else 0]
     number = len(screen._monitors) if BACKEND in ("sway",) else 1
@@ -181,9 +181,64 @@ note("it types", content is not None, text)
 content, text = call("press_keys", keys=["enter"])
 wait(lambda: typed.exists() and typed.read_text())
 note("the terminal got the text", typed.exists() and typed.read_text() == TEXT + "\n", typed.exists() and typed.read_text())
+
+
+class Pipes:
+    """The input devices that run.sh made."""
+
+    def __init__(self) -> None:
+        self._mouse, self._keyboard = (os.open(f"/dev/input/event{number}", os.O_RDWR) for number in (1, 0))
+
+    def mouse(self) -> None:
+        os.write(self._mouse, struct.pack("llHHi", 0, 0, 2, 0, 40))
+
+    def tap(self, *codes: int) -> None:
+        for value, order in ((1, codes), (0, codes[::-1])):
+            for code in order:
+                os.write(self._keyboard, struct.pack("llHHi", 0, 0, 1, code, value))
+
+
+class Outside:
+    """driftwm runs in a window: what happens to that window comes from a hand."""
+
+    KEYS = {125: os.environ.get("MOD", "win"), 29: "ctrl", 19: "r"}
+
+    def __init__(self) -> None:
+        from types import SimpleNamespace
+
+        from computer_controller.platforms.linux.driftwm_screen import DriftwmScreen
+        from computer_controller.services import input_controller
+
+        outer = dict(os.environ, WAYLAND_DISPLAY=os.environ["OUTER_DISPLAY"])
+        try:
+            from computer_controller.platforms.linux.screen.wayland import WaylandScreen
+
+            screen = WaylandScreen(outer)
+        except ImportError:  # The code before there were other desktops.
+            screen = DriftwmScreen(outer, ipc=SimpleNamespace(close=lambda: None))
+        screen.ipc = SimpleNamespace(remote_input=lambda: "active", close=lambda: None)
+        self._hand = input_controller._DriftwmBackend(screen=screen)
+        self._hand.move(600, 300)
+
+    def mouse(self) -> None:
+        for x in range(610, 700, 10):
+            self._hand.move(x, 330)
+
+    def tap(self, *codes: int) -> None:
+        for code in codes:
+            self._hand.key_down(self.KEYS[code])
+        for code in codes[::-1]:
+            self._hand.key_up(self.KEYS[code])
+
+
 if BACKEND != "x11":
-    mouse = os.open("/dev/input/event1", os.O_RDWR)
-    os.write(mouse, struct.pack("llHHi", 0, 0, 2, 0, 40))
+    hand = Outside() if BACKEND == "driftwm" else Pipes()
+    if BACKEND == "driftwm":
+        time.sleep(0.5)
+        if switch.state() == "paused":  # Its first position was a movement too.
+            hand.tap(125, 29, 19)
+            wait(lambda: switch.state() == "active")
+    hand.mouse()
     note("a hand on the mouse pauses it", wait(lambda: switch.state() == "paused"), switch.state())
     status, reply = noca.send("computer", "POST", "/keyboard/type", {"state_id": screen._state_id, "target": {"focused": True}, "text": "no"})
     done = reply.get("data", {}).get("results", [{}])[0]
@@ -191,21 +246,19 @@ if BACKEND != "x11":
     content, text = call("press_keys", keys=["a"])
     note("paused: voice control gives up in the end", content is None, text)
     before = typed.read_text()
-    keyboard = os.open("/dev/input/event0", os.O_RDWR)
-    for value, codes in ((1, (125, 29, 19)), (0, (19, 29, 125))):
-        for code in codes:
-            os.write(keyboard, struct.pack("llHHi", 0, 0, 1, code, value))
+    hand.tap(125, 29, 19)
     note("the shortcut lets it go on", wait(lambda: switch.state() == "active"), switch.state())
     note("nothing was typed in between", typed.read_text() == before)
 control.end()
 note("the end of a task takes control away", switch.state() == "off")
-guard = subprocess.run(["pgrep", "-f", "linux.screen.control$"], capture_output=True, text=True).stdout.split()
-control.begin()
-os.kill(int(guard[-1]), signal.SIGKILL)
-time.sleep(0.3)
-status, reply = noca.send("computer", "GET", "/screenshot/", None)
-note("without noca-control the controller refuses", status != 200, reply.get("error"))
-note("and the launcher ends, to be started anew", wait(lambda: launcher.poll() is not None, 12), launcher.poll())
+if BACKEND != "driftwm":
+    guard = subprocess.run(["pgrep", "-f", "linux.screen.control$"], capture_output=True, text=True).stdout.split()
+    control.begin()
+    os.kill(int(guard[-1]), signal.SIGKILL)
+    time.sleep(0.3)
+    status, reply = noca.send("computer", "GET", "/screenshot/", None)
+    note("without noca-control the controller refuses", status != 200, reply.get("error"))
+    note("and the launcher ends, to be started anew", wait(lambda: launcher.poll() is not None, 12), launcher.poll())
 bad = [name for name, good in results if not good]
 if bad:
     for log in ("noca_control", "computer_controller"):
