@@ -16,6 +16,10 @@ from collections.abc import Mapping
 class ControlError(RuntimeError):
     """noca-control is not there, or refused. The message is for the user."""
 
+    @property
+    def for_user(self) -> str:
+        return str(self)
+
 
 def control_path(env: Mapping[str, str]) -> str:
     runtime = env.get("XDG_RUNTIME_DIR", "").strip()
@@ -25,6 +29,8 @@ def control_path(env: Mapping[str, str]) -> str:
 
 
 class ControlClient:
+    START_TIMEOUT = 135.0
+
     def __init__(self, path: str, *, timeout: float = 10.0) -> None:
         self._path, self._timeout = path, timeout
         self._lock = threading.Lock()
@@ -57,6 +63,8 @@ class ControlClient:
         with self._lock:
             try:
                 connection, reader = self._open()
+                # The desktop may first ask the user whether NOCA may do this.
+                connection.settimeout(self.START_TIMEOUT if request == "start" else self._timeout)
                 connection.sendall(json.dumps({"ask": request, **more}).encode() + b"\n")
                 line = reader.readline()
                 answer = json.loads(line) if line else None

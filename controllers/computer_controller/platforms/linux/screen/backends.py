@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-from computer_controller.platforms.linux.screen import lock, windows
+from computer_controller.platforms.linux.screen import kde, lock, windows
 from computer_controller.platforms.linux.screen.control import Parts
 from computer_controller.platforms.linux.screen.control_client import (
     ControlClient,
@@ -25,6 +25,7 @@ from computer_controller.platforms.linux.screen.touch import EvdevWatcher, Short
 from computer_controller.platforms.linux.screen.wayland import ScreenLayout, WaylandScreen
 from computer_controller.platforms.linux.wayland_client import WaylandError, socket_path
 
+_KEYS_LIMIT = "The program in front also receives the two shortcuts"
 _LOCK_LIMIT = (
     "This desktop does not say when it is locked. NOCA knows the usual lock programs, "
     "and notices others up to two seconds late"
@@ -33,11 +34,15 @@ _NIRI_LOCK_LIMIT = (
     "The login service (elogind) does not answer, so NOCA only notices the usual lock programs. "
     "With another one, stop it yourself before you leave"
 )
+_KDE_LIMITS = (
+    "Plasma asks you once which monitors NOCA may see and whether it may use the mouse and keyboard",
+    "NOCA can only type characters that are in your keyboard layout",
+    _KEYS_LIMIT,
+)
 _X11_LOCK_LIMIT = (
     "X11 does not say when the screen is locked, so NOCA only notices the usual lock programs. "
     "With another one, stop it yourself before you leave"
 )
-_KEYS_LIMIT = "The program in front also receives the two shortcuts"
 
 
 @dataclass(frozen=True)
@@ -77,6 +82,8 @@ def lock_probe(name: str, env: Mapping[str, str]) -> tuple[lock.LockProbe, tuple
     login = lock.LoginSession(env)
     if name == "hyprland":
         return lock.LockProbe((lambda: lock.hyprland_locked(env),)), ()
+    if name == "kde":
+        return lock.LockProbe((lock.kde_locked,)), ()
     if name == "niri":
         # niri tells the login service. It keeps drawing the frame while locked.
         try:
@@ -88,15 +95,18 @@ def lock_probe(name: str, env: Mapping[str, str]) -> tuple[lock.LockProbe, tuple
 
 
 def title(name: str) -> str:
-    return "X11" if name == "x11" else KINDS[name].title
+    return {"x11": "X11", "kde": "KDE Plasma"}.get(name) or KINDS[name].title
 
 
 def limits(name: str) -> tuple[str, ...]:
-    return (_X11_LOCK_LIMIT, _KEYS_LIMIT) if name == "x11" else KINDS[name].limits
+    if name == "x11":
+        return _X11_LOCK_LIMIT, _KEYS_LIMIT
+    return _KDE_LIMITS if name == "kde" else KINDS[name].limits
 
 
 def shortcuts(name: str) -> Shortcuts:
-    return Shortcuts()
+    # Plasma has its own use for Mod+Ctrl+Escape: it kills a window.
+    return Shortcuts.with_backspace() if name == "kde" else Shortcuts()
 
 
 class ControlledScreen(WaylandScreen):
@@ -127,16 +137,39 @@ class ControlledScreen(WaylandScreen):
         self.control.close()
 
 
+class KdeScreen(WaylandScreen):
+    """What the controller sees on Plasma. The pictures come from noca-control."""
+
+    def __init__(self, env: Mapping[str, str]) -> None:
+        super().__init__(env)
+        self.control = ControlClient(control_path(env))
+        self.source = kde.KWin(env)
+
+    def capture_output(self, name: str):
+        return kde.read_saved(*self.control.ask("picture", name=name))
+
+    def pointer(self) -> tuple[float, float] | None:
+        return self.source.pointer()
+
+    def close(self) -> None:
+        super().close()
+        self.control.close()
+        self.source.close()
+
+
 class ControlledVisualNative(ScreenVisualNative):
     errors = (WaylandError, ScreenError, ControlError)
 
     def __init__(self, name: str, *, open_screen=None, **more) -> None:
-        kind = KINDS[name]
         self.provider, self.prefix = f"linux-{name}", name
-        self.lasting_ids = kind.windows.lasting_ids
-        super().__init__(
-            open_screen=open_screen or (lambda env: ControlledScreen(env, kind)), **more
-        )
+        if name == "kde":
+            self.capture_backend, self.lasting_ids = "desktop-portal", kde.KWin.lasting_ids
+            open_screen = open_screen or KdeScreen
+        else:
+            kind = KINDS[name]
+            self.lasting_ids = kind.windows.lasting_ids
+            open_screen = open_screen or (lambda env: ControlledScreen(env, kind))
+        super().__init__(open_screen=open_screen, **more)
 
     def _control(self, screen) -> str:
         return screen.control.state()
@@ -168,10 +201,35 @@ def _build_x11(env: Mapping[str, str], allowed: Callable[[], bool]) -> Parts:
     )
 
 
+def _build_kde(env: Mapping[str, str], allowed: Callable[[], bool]) -> Parts:
+    from computer_controller.platforms.linux.screen.frame import WaylandFrame
+    from computer_controller.platforms.linux.screen.layout_keys import session_keymap
+    from computer_controller.services import input_controller
+
+    path = socket_path(env)
+    screen = WaylandScreen(env)
+    desktop = kde.KdeDesktop(env, screen)
+    backend = input_controller._PortalBackend(
+        desktop, lambda: session_keymap(env, path), lambda: kde.layout_number()
+    )
+    return Parts(
+        owned=input_controller.OwnedInput(backend, allowed),
+        frame=WaylandFrame(path),
+        lock=lock_probe("kde", env)[0],
+        watch=EvdevWatcher,
+        shortcuts=shortcuts("kde"),
+        limits=limits("kde"),
+        sharing=desktop,
+        closing=[desktop, screen],
+    )
+
+
 def build(name: str, env: Mapping[str, str], allowed: Callable[[], bool]) -> Parts:
     """The parts with which noca-control guards this desktop."""
     if name == "x11":
         return _build_x11(env, allowed)
+    if name == "kde":
+        return _build_kde(env, allowed)
     from computer_controller.platforms.linux.screen.frame import WaylandFrame
     from computer_controller.services import input_controller
 

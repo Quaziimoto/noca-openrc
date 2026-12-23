@@ -20,7 +20,10 @@ from computer_controller.platforms.linux.screen.control_client import (
     control_path,
 )
 from computer_controller.platforms.linux.screen.gate import ACTIVE, OFF, PAUSED, Gate, GateRefused
+from computer_controller.platforms.linux.screen.kde import kwin_windows
+from computer_controller.platforms.linux.screen.layout_keys import read_layout
 from computer_controller.platforms.linux.screen.native import ScreenError
+from computer_controller.platforms.linux.screen.portal import Stream
 from computer_controller.platforms.linux.screen.touch import EvdevWatcher, Hand, Shortcuts
 from computer_controller.platforms.linux.screen.touch_x11 import parse_raw
 from computer_controller.platforms.linux.screen.wayland import ScreenLayout, ScreenOutput
@@ -495,6 +498,148 @@ class ProbeTests(unittest.TestCase):
     def test_without_a_session_it_says_so(self):
         self.assertIn("terminal", probe.probe({}).problems[0])
         self.assertIn("WAYLAND_DISPLAY", probe.probe({"XDG_SESSION_TYPE": "wayland", "DISPLAY": ":0"}).problems[0])
+
+
+KEYMAP = """
+xkb_keymap {
+xkb_keycodes "x" { <ESC> = 9; <AE01> = 10; <AD01> = 24; <AC10> = 47; <KP1> = 87; <AE12> = 21; };
+xkb_symbols "x" {
+  key <ESC>  { [ Escape ] };
+  key <AE01> { [ 1, exclam ] };
+  key <AD01> { type[1]= "FOUR_LEVEL", symbols[1]= [ q, Q, at, Greek_OMEGA ], symbols[2]= [ Cyrillic_shorti, Cyrillic_SHORTI ] };
+  key <AC10> { type= "ALPHABETIC", symbols[1]= [ odiaeresis, Odiaeresis ], symbols[2]= [ U0436, 0x1000416 ] };
+  key <KP1>  { type= "KEYPAD", [ KP_End, 1 ] };
+  key <AE12> { [ dead_acute, dead_grave ] };
+};
+};
+"""
+_NAMES = {
+    "exclam": 0x21, "at": 0x40, "Greek_OMEGA": 0x7D9, "Cyrillic_shorti": 0x6CA, "Cyrillic_SHORTI": 0x6EA,
+    "odiaeresis": 0xF6, "Odiaeresis": 0xD6, "Escape": 0xFF1B, "KP_End": 0xFF9C, "dead_acute": 0xFE51, "dead_grave": 0xFE50,
+}  # fmt: skip
+
+
+def number(name):
+    return _NAMES.get(name) or (ord(name) if len(name) == 1 else 0)
+
+
+class LayoutTests(unittest.TestCase):
+    def test_each_character_has_its_key_and_modifiers(self):
+        found = read_layout(KEYMAP, number)
+        self.assertEqual(found["q"], (16, ()))
+        self.assertEqual(found["Q"], (16, ("shift",)))
+        self.assertEqual(found["@"], (16, ("altgr",)))
+        self.assertEqual(found["\u03a9"], (16, ("shift", "altgr")))
+        self.assertEqual(found["\u00d6"], (39, ("shift",)))
+        self.assertEqual(found["1"], (2, ()))
+        self.assertNotIn("\u0439", found)
+
+    def test_the_second_layout_and_keys_without_one(self):
+        found = read_layout(KEYMAP, number, 1)
+        self.assertEqual(found["\u0439"], (16, ()))
+        self.assertEqual(found["\u0416"], (39, ("shift",)))
+        self.assertEqual(found["!"], (2, ("shift",)))
+
+
+class PortalInputTests(unittest.TestCase):
+    def setUp(self):
+        self.sent, self.up = [], True
+        test = self
+
+        class Desktop:
+            def layout(self):
+                return layout()
+
+            def notify(self, method, signature, *values):
+                if test.up:
+                    test.sent.append((method, *values))
+                return test.up
+
+            def stream_at(self, x, y):
+                stream = Stream(7 if x < 1000 else 8, 0 if x < 1000 else 1000, 0, 1000, 500)
+                return stream, x - stream.x, y - stream.y
+
+        self.backend = input_controller._PortalBackend(Desktop(), lambda: KEYMAP, lambda: 0)
+
+    def keys(self):
+        return [values for method, *values in self.sent if method == "NotifyKeyboardKeycode"]
+
+    def test_text_that_the_layout_lacks_is_refused_before_anything_is_typed(self):
+        self.assertTrue(self.backend.supports("type", text="qQ@\n"))
+        self.assertFalse(self.backend.supports("type", text="q\u4e2d"))
+        self.assertEqual(self.sent, [])
+
+    def test_a_character_holds_and_releases_its_modifiers(self):
+        self.backend.text_down(ord("@"))
+        self.backend.text_up(ord("@"))
+        self.assertEqual(self.keys(), [[100, 1], [16, 1], [16, 0], [100, 0]])
+
+    def test_a_shift_that_the_caller_holds_is_left_alone(self):
+        for call, key in (("key_down", "shift"), ("key_down", "Q"), ("key_up", "Q"), ("key_up", "shift")):
+            getattr(self.backend, call)(key)
+        self.assertEqual(self.keys(), [[42, 1], [16, 1], [16, 0], [42, 0]])
+
+    def test_the_pointer_goes_to_the_right_monitor(self):
+        self.backend.move(1200, 40)
+        self.assertEqual(self.sent, [("NotifyPointerMotionAbsolute", 8, 200.25, 40.25)])
+
+    def test_without_a_session_nothing_is_said_to_have_happened(self):
+        self.up = False
+        self.assertEqual(self.backend.key_down("q"), _SubmissionState.NOT_SUBMITTED)
+
+
+class SharingTests(unittest.TestCase):
+    """A desktop that shares pictures and input only for a while."""
+
+    def test_the_sharing_lasts_as_long_as_the_control(self):
+        log = []
+
+        class Sharing:
+            trouble = None
+
+            def open(self):
+                log.append("open")
+                return 0.0
+
+            def close(self):
+                log.append("close")
+
+            def problem(self):
+                return self.trouble
+
+        sharing, locked = Sharing(), []
+
+        def build(allowed):
+            return control.Parts(
+                owned=input_controller.OwnedInput(FakeInput(), allowed),
+                frame=FakeFrame(),
+                lock=lock.LockProbe((lambda: bool(locked),), hints=()),
+                watch=FakeWatcher,
+                sharing=sharing,
+            )
+
+        guard = control.Guard(build, "fake")
+        self.addCleanup(guard.close)
+        locked.append(1)
+        with self.assertRaises(GateRefused):
+            guard.answer({"ask": "start"})
+        self.assertEqual(log, [])  # A locked screen shows no question.
+        with self.assertRaises(GateRefused):
+            guard.answer({"ask": "picture", "name": "A"})
+        locked.clear()
+        guard.answer({"ask": "start"})
+        guard.watcher.hand.touched()
+        self.assertEqual(log, ["open"])
+        sharing.trouble = "your desktop ended the sharing"
+        self.assertTrue(until(lambda: guard.gate.state == OFF))
+        self.assertEqual((log, guard.gate.reason), (["open", "close"], sharing.trouble))
+
+    def test_kwin_windows(self):
+        base = {"title": "t", "app": "foot", "pid": 4, "x": 10, "y": 20, "width": 30, "height": 40, "shown": True, "focused": True}
+        windows_found = [base | {"id": "{6f1c2a34-0000-4001-8000-000000000000}"}, base | {"id": "{b20d9e11-0000-4002-8000-000000000000}", "shown": False, "pid": 0}]
+        first, second = kwin_windows(windows_found, layout())
+        self.assertNotEqual(first.window_id, second.window_id)
+        self.assertEqual((first.bounds.x, first.pid, second.visible, second.pid), (10, 4, False, None))
 
 
 class LockTests(unittest.TestCase):

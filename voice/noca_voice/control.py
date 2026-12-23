@@ -45,8 +45,10 @@ class Control:
             if state != "active":
                 try:
                     self._switch.start()
-                except Exception:
-                    return "I cannot use the screen while it is locked."
+                except Exception as error:
+                    # noca-control says why. driftwm only refuses for a lock.
+                    why = getattr(error, "for_user", "")
+                    return f"I cannot use the screen: {why}." if why else "I cannot use the screen while it is locked."
                 if self._switch.state() != "active":
                     return "I could not take control of the screen."
             self._task += 1

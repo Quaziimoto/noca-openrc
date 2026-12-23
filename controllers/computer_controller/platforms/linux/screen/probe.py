@@ -13,8 +13,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import socket
 import struct
+import subprocess
 import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
@@ -22,7 +24,7 @@ from pathlib import Path
 
 from computer_controller.core.physical_input import SCREEN_BACKENDS
 from computer_controller.platforms.linux import driftwm_ipc
-from computer_controller.platforms.linux.screen import backends
+from computer_controller.platforms.linux.screen import backends, portal
 from computer_controller.platforms.linux.screen.native import ScreenError
 from computer_controller.platforms.linux.screen.touch import EvdevWatcher, Hand, Shortcuts
 from computer_controller.platforms.linux.wayland_client import (
@@ -130,6 +132,8 @@ def _wayland(env: Mapping[str, str], report: Report, forced: str) -> None:
     if report.backend == "driftwm":
         _driftwm(env, report)
         return
+    if report.backend == "kde":
+        _kde(names, report)
     if report.backend in backends.KINDS:
         report.problems += [
             f"this desktop does not let programs {why}" for name, why in _NEEDED.items() if name not in names
@@ -149,6 +153,17 @@ def _driftwm(env: Mapping[str, str], report: Report) -> None:
             connection.close()
     except driftwm_ipc.DriftwmError as error:
         report.problems.append(f"this driftwm has no remote-input command: {error}")
+
+
+def _kde(names: set[str], report: Report) -> None:
+    if "zwlr_layer_shell_v1" not in names:
+        report.problems.append("this Plasma does not let programs draw the frame round the screen")
+    if shutil.which("gst-launch-1.0") is None or subprocess.run(
+        ["gst-inspect-1.0", "--exists", "pipewiresrc"], stderr=subprocess.DEVNULL, check=False
+    ).returncode:
+        report.problems.append("GStreamer with its PipeWire plugin is not installed")
+    if problem := portal.missing():
+        report.problems.append(problem)
 
 
 def _touch(report: Report) -> None:

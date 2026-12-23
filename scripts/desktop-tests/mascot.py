@@ -7,7 +7,6 @@ It needs no microphone and no models. Usage: mascot.py <backend> <file.png>
 """
 
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -21,13 +20,36 @@ record.mkdir(exist_ok=True)
 (record / "NOCA_SCREEN_BACKEND").write_text(backend)
 
 
+screen = sharing = None
+if backend != "x11":
+    from computer_controller.platforms.linux.screen.kde import KdeDesktop, read_saved
+    from computer_controller.platforms.linux.screen.wayland import WaylandScreen
+
+    screen = WaylandScreen(os.environ)
+    if backend == "kde":
+        (record.parent / "noca-control").mkdir()
+        sharing = KdeDesktop(os.environ, screen)
+        sharing.open()
+
+
 def shot() -> Image.Image:
     if backend == "x11":
         from PIL import ImageGrab
 
         return ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
-    subprocess.run(["grim", picture], check=True)
-    return Image.open(picture).convert("RGB")
+    pictures = []
+    for output in screen.layout().outputs:
+        if sharing is None:
+            pictures.append(screen.capture_output(output.name))
+        else:
+            time.sleep(0.5)
+            pictures.append(read_saved(*sharing.save_picture(output.name)))
+    whole = Image.new("RGB", (sum(item.width for item in pictures), max(item.height for item in pictures)))
+    at = 0
+    for item in pictures:
+        whole.paste(item, (at, 0))
+        at += item.width
+    return whole
 
 
 before = shot()

@@ -18,6 +18,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
@@ -40,11 +41,16 @@ class Parts:
     watch: object  # (hand, lost) -> a watcher
     shortcuts: Shortcuts = Shortcuts()
     limits: tuple[str, ...] = ()
+    # Where the desktop shares pictures and input only for a while: open(), close(),
+    # problem() and save_picture(name).
+    sharing: object | None = None
     closing: list = field(default_factory=list)
 
 
 class Guard:
     TICK = 0.25
+    # A question on the screen was answered by hand. Let that hand come to rest.
+    REST = 1.5
 
     def __init__(self, build, name: str) -> None:
         self.name = name
@@ -58,6 +64,7 @@ class Guard:
         )
         self.watcher = self.parts.watch(hand, self.gate.stop)
         self._closing = threading.Event()
+        self._starting = threading.Lock()
         self._touch_problem: str | None = None
         try:
             self.watcher.start()
@@ -79,6 +86,8 @@ class Guard:
             if state == ACTIVE:
                 raise
             logger.info("the frame is gone: %s", error)
+        if state == OFF and self.parts.sharing is not None:
+            self.parts.sharing.close()
         logger.info("control: %s (%s)", state, self.gate.reason)
 
     def _obstacle(self) -> str | None:
@@ -89,6 +98,21 @@ class Guard:
             problem = "NOCA cannot notice when you touch the mouse or keyboard any more"
         return problem or self.parts.lock.obstacle()
 
+    def _start(self) -> None:
+        sharing = self.parts.sharing
+        with self._starting:
+            if sharing is not None and self.gate.state == OFF:
+                if obstacle := self._obstacle():
+                    raise GateRefused(obstacle)
+                if sharing.open() > self.REST:
+                    time.sleep(self.REST)
+            try:
+                self.gate.start()
+            except GateRefused:
+                if sharing is not None and self.gate.state == OFF:
+                    sharing.close()
+                raise
+
     def _tick(self) -> None:
         while not self._closing.wait(self.TICK):
             if self.gate.state == OFF:
@@ -97,7 +121,9 @@ class Guard:
                 obstacle = self._obstacle()
                 if obstacle is None:
                     self.parts.frame.check()
-                    if not self.parts.owned.alive():
+                    if self.parts.sharing is not None:
+                        obstacle = self.parts.sharing.problem()
+                    if obstacle is None and not self.parts.owned.alive():
                         obstacle = "the agent's mouse and keyboard are gone"
             except Exception as error:
                 obstacle = f"the screen is not guarded any more: {error or type(error).__name__}"
@@ -120,7 +146,7 @@ class Guard:
         if ask == "status":
             return self.status()
         if ask == "start":
-            self.gate.start()
+            self._start()
             return self.status()
         if ask == "pause":
             self.gate.pause("a program asked for it")
@@ -136,12 +162,17 @@ class Guard:
             return owned.screen_size()
         if ask == "pointer":
             return owned.pointer_position()
+        if ask == "picture":
+            if self.gate.state == OFF or self.parts.sharing is None:
+                raise GateRefused("control is off")
+            return self.parts.sharing.save_picture(request["name"])
         if ask == "alive":
             return owned.alive()
         raise ValueError("unknown request")
 
     def status(self) -> dict:
         shortcuts = self.parts.shortcuts
+        owned_text = self.parts.owned.supports_unicode_text
         return {
             "backend": self.name,
             "state": self.gate.state,
@@ -149,6 +180,7 @@ class Guard:
             "resume": shortcuts.resume_text,
             "stop": shortcuts.stop_text,
             "limits": list(self.parts.limits),
+            "unicode_text": owned_text,
         }
 
 

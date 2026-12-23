@@ -56,7 +56,7 @@ func newVMScreenCommand() *cobra.Command {
 		return added
 	}
 	choose := func(command *cobra.Command) {
-		command.Flags().StringVar(&backend, "backend", "", "Assume this desktop instead of finding out (sway, wlroots, hyprland, niri, x11)")
+		command.Flags().StringVar(&backend, "backend", "", "Assume this desktop instead of finding out (sway, wlroots, hyprland, niri, kde, x11)")
 	}
 	choose(add("on", "Share your screen and give control of the mouse and keyboard",
 		func(manager screenManager, ctx context.Context, id string) (vm.ScreenStatus, error) {

@@ -30,6 +30,8 @@ from PIL import Image
 
 faulthandler.dump_traceback_later(70, exit=True)
 SOURCE, BACKEND = Path("/src"), sys.argv[1]
+# Plasma types only what is in the layout.
+TEXT = os.environ.get("TEXT") or "Hello from NOCA! {1}" if BACKEND == "kde" else "Hello from NOCA é 1"
 runtime, results = Path(os.environ["XDG_RUNTIME_DIR"]), []
 
 
@@ -81,7 +83,7 @@ session.mkdir(mode=0o700)
 for name, value in report["session"].items():
     (session / name).write_text(value)
 # A service knows only these about the session. The rest must come from the files.
-clean = {name: os.environ[name] for name in ("HOME", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "PYTHONDONTWRITEBYTECODE") if name in os.environ}
+clean = {name: os.environ[name] for name in ("HOME", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "PYTHONDONTWRITEBYTECODE") if name in os.environ}
 clean |= {
     "PATH": f"{work}/bin:{os.environ['PATH']}", "CREDENTIALS_DIRECTORY": str(work),
     "NOCA_SERVICE_TLS_CERT_FILE": str(work / "cert.pem"), "NOCA_SERVICE_AUTH_TOKEN_FILE": str(work / "tokens"),
@@ -174,11 +176,11 @@ if len(getattr(screen, "_monitors", ())) > 0:
     scale = screen._scales[number - 1]
     content, text = call("click", monitor=number, x=int(width * scale / 2), y=int(height * scale / 2))
     note("it clicks", content is not None, text)
-content, text = call("type_text", text="Hello from NOCA é 1")
+content, text = call("type_text", text=TEXT)
 note("it types", content is not None, text)
 content, text = call("press_keys", keys=["enter"])
 wait(lambda: typed.exists() and typed.read_text())
-note("the terminal got the text", typed.exists() and typed.read_text() == "Hello from NOCA é 1\n", typed.exists() and typed.read_text())
+note("the terminal got the text", typed.exists() and typed.read_text() == TEXT + "\n", typed.exists() and typed.read_text())
 if BACKEND != "x11":
     mouse = os.open("/dev/input/event1", os.O_RDWR)
     os.write(mouse, struct.pack("llHHi", 0, 0, 2, 0, 40))

@@ -85,6 +85,7 @@ class WaylandConnection:
         self._free_ids: list[int] = []
         self._closed = False
         # name -> (interface, version)
+        self._kept: list[int] | None = None
         self.globals: dict[int, tuple[str, int]] = {}
         self._registry = self.new_id(self._on_registry)
         self.request(_DISPLAY, 1, self._registry)
@@ -164,6 +165,10 @@ class WaylandConnection:
         self.request(_DISPLAY, 0, callback)
         self.wait(lambda: bool(done), timeout)
 
+    def keep_descriptors(self, kept: list[int]) -> None:
+        """Put received descriptors here from now on. The caller closes them."""
+        self._kept = kept
+
     def wait(self, finished: Callable[[], bool], timeout: float = 5.0) -> None:
         deadline = time.monotonic() + timeout
         while not finished():
@@ -177,11 +182,14 @@ class WaylandConnection:
             data, ancillary, _, _ = self._sock.recvmsg(65536, socket.CMSG_SPACE(64 * 4))
         except OSError as exc:
             raise WaylandError("the Wayland connection was lost") from exc
-        # Nothing bound here sends a descriptor that is needed.
         for level, kind, raw in ancillary:
             if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
                 descriptors = array.array("i")
                 descriptors.frombytes(raw[: len(raw) - len(raw) % descriptors.itemsize])
+                if self._kept is not None:
+                    self._kept.extend(descriptors)
+                    continue
+                # Nothing bound here sends a descriptor that is needed.
                 for descriptor in descriptors:
                     os.close(descriptor)
         if not data:

@@ -37,6 +37,30 @@ case $desktop in
       pkill hyprland-welco  # A window that would take the focus.
       /tmp/say.sh
     fi ;;
+  kde)
+    export XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland KDE_FULL_SESSION=true KDE_SESSION_VERSION=6
+    export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+    dbus-daemon --session --address=$DBUS_SESSION_BUS_ADDRESS --nopidfile --fork > /dev/null 2>&1
+    if [ -n "$LAYOUT" ]; then
+      mkdir -p ~/.config
+      printf '[Layout]\nLayoutList=%s\nUse=true\n' "$LAYOUT" > ~/.config/kxkbrc
+    fi
+    kwin_wayland --virtual --width 1280 --height 720 --output-count 2 > /tmp/log 2>&1 &
+    for _ in $(seq 80); do [ -S $XDG_RUNTIME_DIR/wayland-0 ] && break; sleep 0.1; done
+    export WAYLAND_DISPLAY=wayland-0
+    sleep 0.5
+    kscreen-doctor output.2.scale.1.25 > /tmp/kscreen 2>&1
+    dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR XDG_SESSION_TYPE KDE_FULL_SESSION KDE_SESSION_VERSION
+    pipewire > /tmp/pipewire 2>&1 & sleep 0.3
+    wireplumber > /tmp/wireplumber 2>&1 & sleep 0.5
+    # The answer that the user would give in Plasma's window.
+    [ -n "$NO_CONSENT" ] || for what in remote-desktop screencast; do
+      gdbus call --session -d org.freedesktop.impl.portal.PermissionStore -o /org/freedesktop/impl/portal/PermissionStore \
+        -m org.freedesktop.impl.portal.PermissionStore.SetPermission kde-authorized true $what "" "['yes']" > /dev/null 2>&1
+    done
+    /usr/lib/xdg-desktop-portal-kde > /tmp/portal-kde 2>&1 & sleep 0.7
+    /usr/lib/xdg-desktop-portal > /tmp/portal 2>&1 & sleep 1.5
+    /tmp/say.sh ;;
   i3|openbox|xfwm4)
     backend=x11
     Xvfb :1 -screen 0 1400x900x24 > /tmp/log 2>&1 &

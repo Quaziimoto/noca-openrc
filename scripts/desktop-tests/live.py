@@ -238,6 +238,13 @@ attempt("a click gives focus", lambda: (focus_window(), ""))
 
 
 def typing():
+    if NAME == "kde":  # Its text goes another way, which whole.py tests.
+        for key in ("h", "i", "enter"):
+            agent.key_down(key)
+            agent.key_up(key)
+        wait(lambda: typed.exists() and typed.read_text())
+        honest = agent.supports("type", text="Hello {ok}!") and not agent.supports("type", text="я")
+        return typed.read_text() == "hi\n" and honest, repr(typed.read_text())
     text = "Hello, World! 42 {ok} é ß 😀 я"
     for character in text:
         key = input_controller._LinuxXTestBackend._text_key(character)
@@ -287,8 +294,8 @@ if True:
     note("Mod+Ctrl+R goes on", wait(lambda: client.state() == "active"))
     hand.tap(30)
     note("a key pauses", wait(lambda: client.state() == "paused"))
-    hand.tap(125, 29, 1)
-    note("Mod+Ctrl+Escape stops", wait(lambda: client.state() == "off"), guard.gate.reason)
+    hand.tap(125, 29, 14 if NAME == "kde" else 1)
+    note(f"{guard.parts.shortcuts.stop_text} stops", wait(lambda: client.state() == "off"), guard.gate.reason)
     note("after a stop nothing is seen", refused(capture) == "remote_input_off")
 
 if NAME == "x11":
@@ -309,7 +316,8 @@ if NAME == "x11":
     client.stop()
 
 client.start()
-locker = {"x11": ["i3lock", "-n"]}.get(NAME, ["swaylock"])
+lock_kde = ["gdbus", "call", "--session", "-d", "org.freedesktop.ScreenSaver", "-o", "/ScreenSaver", "-m", "org.freedesktop.ScreenSaver.Lock"]
+locker = {"x11": ["i3lock", "-n"], "kde": lock_kde}.get(NAME, ["swaylock"])
 subprocess.Popen(locker, stderr=subprocess.DEVNULL)
 begin = time.monotonic()
 note("locking stops it", wait(lambda: client.state() == "off", 5), f"{time.monotonic() - begin:.2f} s, {guard.gate.reason}")

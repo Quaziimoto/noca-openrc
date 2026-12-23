@@ -1894,6 +1894,121 @@ class _GatedXTestBackend(_LinuxXTestBackend):
                 self._emit(self._x.ButtonRelease, number)
 
 
+class _PortalBackend(_BaseBackend):
+    """The desktop portal's mouse, and the user's own keys and layout.
+
+    The portal drops what the layout cannot type without a word. So the layout is
+    read here, and text with such a character is refused as a whole.
+    """
+
+    name = "portal"
+    supports_unicode_text = True
+    _SHIFT, _ALTGR = 42, 100
+    _CHORD = {29, 97, 56, 125, 126}  # With one of these held, a key is a shortcut.
+    _HOLD = {"shift": _SHIFT, "altgr": _ALTGR}
+
+    def __init__(self, desktop, keymap: Callable[[], str | None], group: Callable[[], int]) -> None:
+        self._desktop, self._keymap, self._group = desktop, keymap, group
+        self._read: tuple[str, int] | None = None
+        self._keys: dict[str, tuple[int, tuple[str, ...]]] = {}
+        self._pressed: dict[str, tuple[int, ...]] = {}
+        self._down: list[int] = []
+
+    def _layout_keys(self) -> dict[str, tuple[int, tuple[str, ...]]]:
+        text = self._keymap() or UsKeymap().text.decode()
+        now = text, self._group()
+        if now != self._read:
+            module = importlib.import_module("computer_controller.platforms.linux.screen.layout_keys")
+            names = importlib.import_module("Xlib.XK")
+            for group in ("latin2", "latin3", "latin4", "cyrillic", "greek", "hebrew", "publishing", "xkb"):
+                names.load_keysym_group(group)
+            self._keys = module.read_layout(text, names.string_to_keysym, now[1])
+            self._read = now
+        return self._keys
+
+    def supports(
+        self, operation: str, *, keys: tuple[str, ...] = (), text: str | None = None
+    ) -> bool:
+        if operation in {"key_press", "hotkey", "hold_key"}:
+            found = self._layout_keys()
+            return all(UsKeymap.keycode(key) is not None or key in found for key in keys)
+        if operation == "type":
+            found = self._layout_keys()
+            controls = _LinuxXTestBackend._CONTROL_TEXT_KEYS
+            return text is not None and all(item in found or item in controls for item in text)
+        return operation in {"move", "scroll", "click", "mouse_down", "mouse_up", "drag"}
+
+    def screen_size(self) -> tuple[int, int]:
+        layout = self._desktop.layout()
+        return layout.width, layout.height
+
+    def _tell(self, method: str, signature: str, *values) -> _SubmissionState:
+        done = self._desktop.notify(method, signature, *values)
+        return _SubmissionState.SUBMITTED if done else _SubmissionState.NOT_SUBMITTED
+
+    def move(self, x: int, y: int) -> _SubmissionState:
+        layout = self._desktop.layout()
+        # Inside the pixel, or rounding could choose the one beside it.
+        place = self._desktop.stream_at(
+            layout.left + (x + 0.25) / layout.scale, layout.top + (y + 0.25) / layout.scale
+        )
+        if place is None:
+            return _SubmissionState.NOT_SUBMITTED
+        stream, left, top = place
+        return self._tell("NotifyPointerMotionAbsolute", "udd", stream.node, left, top)
+
+    def button_down(self, button: MouseButton) -> _SubmissionState:
+        return self._tell("NotifyPointerButton", "iu", _WaylandBackend._BUTTONS[button], 1)
+
+    def button_up(self, button: MouseButton) -> _SubmissionState:
+        return self._tell("NotifyPointerButton", "iu", _WaylandBackend._BUTTONS[button], 0)
+
+    def scroll(self, amount: int, *, horizontal: bool) -> _SubmissionState:
+        if amount == 0:
+            return _SubmissionState.NOT_SUBMITTED
+        steps = amount if horizontal else -amount
+        return self._tell("NotifyPointerAxisDiscrete", "ui", 1 if horizontal else 0, steps)
+
+    def _key(self, code: int, state: int) -> _SubmissionState:
+        return self._tell("NotifyKeyboardKeycode", "iu", code, state)
+
+    def _hold(self, name: str, code: int, modifiers: tuple[str, ...]) -> _SubmissionState:
+        wanted = [self._HOLD[item] for item in modifiers if self._HOLD[item] not in self._down]
+        # Noted first, so that a failure half way is let go too.
+        self._pressed[name] = (code, *reversed(wanted))
+        for item in (*wanted, code):
+            self._down.append(item)
+            if (state := self._key(item, 1)) != _SubmissionState.SUBMITTED:
+                return state
+        return _SubmissionState.SUBMITTED
+
+    def key_down(self, key: str) -> _SubmissionState:
+        named = UsKeymap.keycode(key)
+        found = self._layout_keys().get(key) if len(key) == 1 else None
+        if found is not None and self._CHORD.isdisjoint(self._down):
+            # With Shift held by the caller, "h" means the key that has it.
+            return self._hold(key, *found)
+        code = found[0] if found is not None else named
+        return _SubmissionState.NOT_SUBMITTED if code is None else self._hold(key, code, ())
+
+    def key_up(self, key: str) -> _SubmissionState:
+        state = _SubmissionState.SUBMITTED
+        for code in self._pressed.pop(key, ()):
+            if code in self._down:
+                self._down.remove(code)
+                state = self._key(code, 0)
+        return state
+
+    def text_down(self, utf16_unit: int) -> _SubmissionState:
+        found = self._layout_keys().get(chr(utf16_unit))
+        if found is None:
+            return _SubmissionState.NOT_SUBMITTED
+        return self._hold(f"text {utf16_unit}", *found)
+
+    def text_up(self, utf16_unit: int) -> _SubmissionState:
+        return self.key_up(f"text {utf16_unit}")
+
+
 class OwnedInput:
     """The one place through which noca-control acts on the user's session.
 
@@ -1901,7 +2016,9 @@ class OwnedInput:
     that a pause can let go of everything.
     """
 
-    ACTIONS = frozenset({"move", "button_down", "button_up", "scroll", "key_down", "key_up"})
+    ACTIONS = frozenset(
+        f"{kind}_{way}" for kind in ("button", "key", "text") for way in ("down", "up")
+    ) | {"move", "scroll"}
 
     def __init__(self, backend: _InputBackend, allowed: Callable[[], bool]) -> None:
         self._backend, self._allowed = backend, allowed
@@ -1943,7 +2060,13 @@ class OwnedInput:
 
     @staticmethod
     def _value(kind: str, name: str):
+        if kind == "text":
+            return int(name)
         return MouseButton(name) if kind == "button" else name
+
+    @property
+    def supports_unicode_text(self) -> bool:
+        return self._backend.supports_unicode_text
 
     def _release(self, kind: str, name: str) -> bool:
         if (kind, name) not in self._held:
@@ -1986,6 +2109,7 @@ class _ControlBackend(_BaseBackend):
             )
             client = module.ControlClient(module.control_path(os.environ))
         self._client = client
+        self._unicode_text: bool | None = None
 
     def close(self) -> None:
         self._client.close()
@@ -2027,6 +2151,18 @@ class _ControlBackend(_BaseBackend):
 
     def key_up(self, key: str) -> _SubmissionState:
         return self._do("key_up", key)
+
+    @property
+    def supports_unicode_text(self) -> bool:
+        if self._unicode_text is None:
+            self._unicode_text = bool(self._client.ask("status").get("unicode_text"))
+        return self._unicode_text
+
+    def text_down(self, utf16_unit: int) -> _SubmissionState:
+        return self._do("text_down", utf16_unit)
+
+    def text_up(self, utf16_unit: int) -> _SubmissionState:
+        return self._do("text_up", utf16_unit)
 
 
 class _MacQuartzBackend(_BaseBackend):

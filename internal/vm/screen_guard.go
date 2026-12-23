@@ -21,11 +21,13 @@ import (
 // noca-control for that, and this file finds out which of the two it is.
 
 const (
-	driftwmBackend      = "driftwm"
-	screenBackendFile   = "NOCA_SCREEN_BACKEND"
-	screenSessionName   = "noca-screen-session"
-	guardStartWait      = 15 * time.Second
-	guardPollingTime    = 200 * time.Millisecond
+	driftwmBackend    = "driftwm"
+	screenBackendFile = "NOCA_SCREEN_BACKEND"
+	screenSessionName = "noca-screen-session"
+	guardStartWait    = 15 * time.Second
+	guardPollingTime  = 200 * time.Millisecond
+	// The desktop may first ask the user whether NOCA may do this.
+	guardAnswerWait     = 140 * time.Second
 	desktopProbeTimeout = 20 * time.Second
 )
 
@@ -205,7 +207,7 @@ var askGuard = func(ctx context.Context, request string) (guardStatus, error) {
 
 func askGuardOver(connection net.Conn, request string) (guardStatus, error) {
 	defer connection.Close()
-	_ = connection.SetDeadline(time.Now().Add(10 * time.Second))
+	_ = connection.SetDeadline(time.Now().Add(guardAnswerWait))
 	if err := json.NewEncoder(connection).Encode(map[string]string{"ask": request}); err != nil {
 		return guardStatus{}, err
 	}
