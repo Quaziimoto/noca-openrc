@@ -107,12 +107,13 @@ class ScreenTools:
         for root in roots:
             if root["kind"] != "window":
                 continue
-            b = root["bounds"]
-            x, y = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
-            where = next(
-                (i for i, (left, top, w, h) in enumerate(self._monitors, 1) if left <= x < left + w and top <= y < top + h),
-                None,
-            )
+            where = None
+            if b := root.get("bounds"):  # Some desktops do not say where a window is.
+                x, y = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+                where = next(
+                    (i for i, (left, top, w, h) in enumerate(self._monitors, 1) if left <= x < left + w and top <= y < top + h),
+                    None,
+                )
             found.append({"app": root.get("app_name"), "title": root.get("title"), "monitor": where, "focused": root.get("focused")})
         return found
 

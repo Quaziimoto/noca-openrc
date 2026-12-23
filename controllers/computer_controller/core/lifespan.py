@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import platform
 import secrets
 import tempfile
@@ -22,6 +23,7 @@ from computer_controller.core.idempotency import BoundedIdempotencyStore
 from computer_controller.core.physical_input import (
     physical_input_authority,
     resolve_desktop_resource_key,
+    screen_backend,
     screen_backend_enabled,
 )
 from computer_controller.core.resource_lifecycle import RootSchedulerLifecycle
@@ -212,7 +214,7 @@ async def lifespan(app: FastAPI):
         visual_key_aliases = _MACOS_VISUAL_KEY_ALIASES
         semantic_provider = MACOS_AX_PROVIDER
         semantic_handler_factory = mac_ax_semantic_handler_factory
-    elif current_platform == "Linux" and screen_backend_enabled():
+    elif current_platform == "Linux" and screen_backend() == "driftwm":
         from computer_controller.platforms.linux.driftwm_input import (
             DRIFTWM_INPUT_BACKEND,
             DriftwmInputExecutor,
@@ -244,6 +246,33 @@ async def lifespan(app: FastAPI):
         visual_key_aliases = _COMMON_VISUAL_KEY_ALIASES
         # No accessibility here: it presses buttons inside programs directly,
         # which the user's pause could not stop.
+    elif current_platform == "Linux" and screen_backend_enabled():
+        from computer_controller.platforms.linux.screen.backends import visual_native
+        from computer_controller.platforms.linux.screen.executor import (
+            CONTROL_INPUT_BACKEND,
+            ScreenInputExecutor,
+        )
+        from computer_controller.platforms.linux.visual import (
+            LinuxVisualAdapter,
+            LinuxVisualProfile,
+        )
+
+        native = visual_native(screen_backend(), os.environ)
+        visual_adapter = LinuxVisualAdapter(
+            native=native,
+            scheduler=scheduler,
+            input_executor=ScreenInputExecutor(native),
+            profile=LinuxVisualProfile(
+                provider=native.provider,
+                surface_prefix=native.prefix,
+                input_backend=CONTROL_INPUT_BACKEND,
+            ),
+        )
+        visual_provider = native.provider
+        visual_platform = AdapterPlatform.LINUX
+        visual_valid_keys = _LINUX_VISUAL_KEYS
+        visual_key_aliases = _COMMON_VISUAL_KEY_ALIASES
+        # No accessibility here either.
     elif current_platform == "Linux":
         from computer_controller.platforms.linux.semantic import (
             LINUX_ATSPI_PROVIDER,

@@ -106,7 +106,7 @@ def run(options: argparse.Namespace) -> None:
     from .agent import Agent, command
     from .assistant import Assistant
     from .control import Control
-    from .desktop import DriftwmSwitch, Label
+    from .desktop import Label, open_switch
     from .listener import Listener
     from .speech import Engines, Voice, microphone
     from .tools import ScreenTools
@@ -121,7 +121,7 @@ def run(options: argparse.Namespace) -> None:
         sys.exit("voice control is already on")
     phrase = WakePhrase(options.name)
     engines, voice = Engines(options.models, phrase, folder), Voice(options.models)
-    noca, switch = Noca(options.vm), DriftwmSwitch(os.environ)
+    noca, switch = Noca(options.vm), open_switch(os.environ)
     noca.warm()
     control = Control(switch)
     address = folder / "socket"
@@ -159,12 +159,12 @@ def run(options: argparse.Namespace) -> None:
         while not stopping.wait(0.5):
             assistant.watch()
     except Exception as error:
-        failure.append(f"driftwm is gone: {error}")
+        failure.append(f"the control of the screen is gone: {error}")
     finally:
         try:
             control.end()
         except Exception:
-            pass  # Without driftwm there is no control to give back.
+            pass  # Without the switch there is no control to give back.
         voice.silence()
         assistant.agent.close()
         noca.close()

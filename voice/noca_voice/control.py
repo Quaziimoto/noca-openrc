@@ -3,7 +3,7 @@
 
 """Who may act, and when.
 
-driftwm owns the switch (off, active, paused). This adds the task: every action
+The desktop, or noca-control, owns the switch (off, active, paused). This adds the task: every action
 belongs to one task, and stopping makes everything still under way refused.
 """
 
@@ -65,7 +65,7 @@ class Control:
         return self._task
 
     def lost(self) -> bool:
-        """The user stopped control from driftwm while a task was running."""
+        """The user stopped control while a task was running."""
         return self._running and self._switch.state() == "off"
 
     def paused(self) -> bool:

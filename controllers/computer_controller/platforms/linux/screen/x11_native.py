@@ -18,6 +18,8 @@ from computer_controller.platforms.linux.x11 import X11Unavailable, X11VisualNat
 
 
 class X11ScreenNative(X11VisualNative):
+    prefix = "x11"
+
     def __init__(self, *, env: Mapping[str, str] | None = None, control=None, **more) -> None:
         env = dict(os.environ if env is None else env)
         self._control = control or ControlClient(control_path(env))

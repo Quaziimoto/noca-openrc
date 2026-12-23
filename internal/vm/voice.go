@@ -118,11 +118,11 @@ func (m *Manager) VoiceOn(ctx context.Context, id string, options VoiceOptions) 
 		return status, err
 	}
 	if !screenShared() {
-		if _, err := m.ScreenOn(ctx, id); err != nil {
+		if _, err := m.ScreenOn(ctx, id, ""); err != nil {
 			return VoiceStatus{}, err
 		}
 	}
-	if _, err := driftwmRemoteInput(ctx, "stop"); err != nil {
+	if _, err := remoteInput(ctx, "stop"); err != nil {
 		return VoiceStatus{}, err
 	}
 	directory, err := voiceDirectory()

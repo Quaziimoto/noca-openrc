@@ -4,8 +4,10 @@
 package vm
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,6 +59,8 @@ type screenFixture struct {
 	control    string
 	asked      []string
 	refusal    error
+	desktop    Desktop
+	guard      guardStatus
 }
 
 func newScreenFixture(t *testing.T) *screenFixture {
@@ -102,7 +106,28 @@ func newScreenFixture(t *testing.T) *screenFixture {
 		f.control = map[string]string{"start": "active", "stop": "off"}[arguments[0]]
 		return f.control, nil
 	}
+	previousProbe, previousGuard := probeDesktop, askGuard
+	t.Cleanup(func() { probeDesktop, askGuard = previousProbe, previousGuard })
+	f.desktop = Desktop{Problems: []string{"this driftwm has no remote-input command"}}
+	probeDesktop = func(context.Context, string, string) (Desktop, error) { return f.desktop, nil }
+	askGuard = func(_ context.Context, request string) (guardStatus, error) {
+		if request != "status" {
+			f.asked = append(f.asked, "guard "+request)
+			f.guard.State = map[string]string{"start": "active", "stop": "off"}[request]
+		}
+		return f.guard, nil
+	}
 	return f
+}
+
+// useSway makes the session one that driftwm does not run.
+func (f *screenFixture) useSway() {
+	f.refusal = errors.New("driftwm is not running")
+	f.desktop = Desktop{
+		Backend: "sway", Title: "Sway", Ready: true,
+		Session: map[string]string{"NOCA_SCREEN_BACKEND": "sway", "SWAYSOCK": "/run/sway.sock"},
+	}
+	f.guard = guardStatus{State: "off", Resume: "Mod+Ctrl+R", Stop: "Mod+Ctrl+Escape", Limits: []string{"a limit"}}
 }
 
 // computerExecutable resolves the computer controller as the service checks do.
@@ -119,7 +144,7 @@ func (f *screenFixture) computerExecutable(t *testing.T) string {
 func TestScreenOnAndOff(t *testing.T) {
 	f := newScreenFixture(t)
 	ctx := context.Background()
-	status, err := f.manager.ScreenOn(ctx, "laptop")
+	status, err := f.manager.ScreenOn(ctx, "laptop", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +171,7 @@ func TestScreenOnAndOff(t *testing.T) {
 
 func TestScreenSharingEndsWithTheRuntimeDirectory(t *testing.T) {
 	f := newScreenFixture(t)
-	if _, err := f.manager.ScreenOn(context.Background(), "laptop"); err != nil {
+	if _, err := f.manager.ScreenOn(context.Background(), "laptop", ""); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
@@ -170,7 +195,7 @@ func mustReadlink(t *testing.T, link string) string {
 func TestScreenOnReturnsToThePrivateDesktopWhenItFails(t *testing.T) {
 	f := newScreenFixture(t)
 	f.controller.failStart = true
-	if _, err := f.manager.ScreenOn(context.Background(), "laptop"); err == nil || !strings.Contains(err.Error(), "not ready") {
+	if _, err := f.manager.ScreenOn(context.Background(), "laptop", ""); err == nil || !strings.Contains(err.Error(), "not ready") {
 		t.Fatalf("error = %v", err)
 	}
 	if screenShared() || f.controller.calls[len(f.controller.calls)-1] != "start desktop" {
@@ -184,11 +209,11 @@ func TestScreenOnReturnsToThePrivateDesktopWhenItFails(t *testing.T) {
 func TestScreenOnSaysWhatIsMissingBeforeChangingAnything(t *testing.T) {
 	f := newScreenFixture(t)
 	ctx := context.Background()
-	if _, err := f.manager.ScreenOn(ctx, "remote"); err == nil || !strings.Contains(err.Error(), "local target") {
+	if _, err := f.manager.ScreenOn(ctx, "remote", ""); err == nil || !strings.Contains(err.Error(), "local target") {
 		t.Errorf("remote target: %v", err)
 	}
 	f.refusal = errors.New("unrecognized subcommand 'remote-input'")
-	if _, err := f.manager.ScreenOn(ctx, "laptop"); err == nil || !strings.Contains(err.Error(), "driftwm") {
+	if _, err := f.manager.ScreenOn(ctx, "laptop", ""); err == nil || !strings.Contains(err.Error(), "driftwm") {
 		t.Errorf("old driftwm: %v", err)
 	}
 	f.refusal = nil
@@ -196,7 +221,7 @@ func TestScreenOnSaysWhatIsMissingBeforeChangingAnything(t *testing.T) {
 	if err := os.RemoveAll(root); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.manager.ScreenOn(ctx, "laptop"); err == nil || !strings.Contains(err.Error(), "install-screen.sh") {
+	if _, err := f.manager.ScreenOn(ctx, "laptop", ""); err == nil || !strings.Contains(err.Error(), "install-screen.sh") {
 		t.Errorf("no controller: %v", err)
 	}
 	if len(f.controller.calls) != 0 || len(f.asked) != 0 {
@@ -214,5 +239,89 @@ func TestOpenRCScreenModeNeverOpensTheUsersDisplay(t *testing.T) {
 		if strings.Contains(mode, forbidden) {
 			t.Errorf("screen mode uses %s", forbidden)
 		}
+	}
+}
+
+func TestAnotherDesktopIsGuardedByNocaControl(t *testing.T) {
+	f := newScreenFixture(t)
+	f.useSway()
+	ctx := context.Background()
+	status, err := f.manager.ScreenOn(ctx, "laptop", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Desktop != "sway" || status.Control != "active" || !reflect.DeepEqual(status.Limits, []string{"a limit"}) {
+		t.Fatalf("status = %+v", status)
+	}
+	directory := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), screenSessionName)
+	address, err := os.ReadFile(filepath.Join(directory, "SWAYSOCK"))
+	if err != nil || string(address) != "/run/sway.sock" {
+		t.Fatalf("SWAYSOCK = %q, %v", address, err)
+	}
+	if info, err := os.Stat(directory); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("session directory: %v, %v", info, err)
+	}
+	if _, err := f.manager.ScreenOff(ctx, "laptop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(directory); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the session is still recorded: %v", err)
+	}
+	// The guard is asked, and driftwm never is.
+	if !reflect.DeepEqual(f.asked, []string{"guard start", "guard stop"}) {
+		t.Fatalf("asked %q", f.asked)
+	}
+}
+
+func TestAnUnsupportedDesktopChangesNothing(t *testing.T) {
+	f := newScreenFixture(t)
+	f.useSway()
+	f.desktop.Ready, f.desktop.Problems = false, []string{"GNOME is not supported", "second"}
+	ctx := context.Background()
+	if desktop, err := f.manager.ScreenCheck(ctx, "laptop", ""); err != nil || desktop.Ready {
+		t.Fatalf("check = %+v, %v", desktop, err)
+	}
+	_, err := f.manager.ScreenOn(ctx, "laptop", "")
+	if err == nil || !strings.Contains(err.Error(), "GNOME is not supported; second") {
+		t.Fatalf("error = %v", err)
+	}
+	if len(f.controller.calls)+len(f.asked) != 0 || screenShared() {
+		t.Fatalf("calls = %q, asked = %q", f.controller.calls, f.asked)
+	}
+}
+
+func TestMovingToAnotherDesktopRestartsTheServices(t *testing.T) {
+	f := newScreenFixture(t)
+	ctx := context.Background()
+	if _, err := f.manager.ScreenOn(ctx, "laptop", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.useSway()
+	f.controller.calls = nil
+	if _, err := f.manager.ScreenOn(ctx, "laptop", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(f.controller.calls, []string{"stop screen", "start screen"}) {
+		t.Fatalf("calls = %q", f.controller.calls)
+	}
+}
+
+func TestGuardAnswers(t *testing.T) {
+	ask := func(reply string) (guardStatus, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			line, _ := bufio.NewReader(server).ReadString('\n')
+			if line == "{\"ask\":\"start\"}\n" {
+				_, _ = server.Write([]byte(reply + "\n"))
+			}
+		}()
+		return askGuardOver(client, "start")
+	}
+	if status, err := ask(`{"answer":{"state":"active","reason":""}}`); err != nil || status.State != "active" {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	if _, err := ask(`{"error":"the screen is locked"}`); err == nil || err.Error() != "the screen is locked" {
+		t.Fatalf("error = %v", err)
 	}
 }

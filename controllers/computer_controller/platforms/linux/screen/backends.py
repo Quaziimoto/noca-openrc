@@ -72,7 +72,7 @@ KINDS = {
 }
 
 
-def _lock_probe(name: str, env: Mapping[str, str]) -> tuple[lock.LockProbe, tuple[str, ...]]:
+def lock_probe(name: str, env: Mapping[str, str]) -> tuple[lock.LockProbe, tuple[str, ...]]:
     """How to notice the lock screen, and what that misses."""
     login = lock.LoginSession(env)
     if name == "hyprland":
@@ -85,6 +85,18 @@ def _lock_probe(name: str, env: Mapping[str, str]) -> tuple[lock.LockProbe, tupl
             return lock.LockProbe(), (_NIRI_LOCK_LIMIT,)
         return lock.LockProbe((login.locked,)), ()
     return lock.LockProbe(hints=(lock.locker_runs, login.locked)), ()
+
+
+def title(name: str) -> str:
+    return "X11" if name == "x11" else KINDS[name].title
+
+
+def limits(name: str) -> tuple[str, ...]:
+    return (_X11_LOCK_LIMIT, _KEYS_LIMIT) if name == "x11" else KINDS[name].limits
+
+
+def shortcuts(name: str) -> Shortcuts:
+    return Shortcuts()
 
 
 class ControlledScreen(WaylandScreen):
@@ -146,13 +158,12 @@ def _build_x11(env: Mapping[str, str], allowed: Callable[[], bool]) -> Parts:
         raise ScreenError("DISPLAY is not set")
     backend = input_controller._GatedXTestBackend(allowed)
     backend.let_go()
-    login = lock.LoginSession(env)
     return Parts(
         owned=input_controller.OwnedInput(backend, allowed),
         frame=X11Frame(display),
-        lock=lock.LockProbe(hints=(lock.locker_runs, login.locked)),
+        lock=lock_probe("x11", env)[0],
         watch=lambda hand, lost: X11Watcher(hand, lost, name=display),
-        limits=(_X11_LOCK_LIMIT, _KEYS_LIMIT),
+        limits=limits("x11"),
         closing=[backend],
     )
 
@@ -178,14 +189,14 @@ def build(name: str, env: Mapping[str, str], allowed: Callable[[], bool]) -> Par
     screen.ipc = SimpleNamespace(
         remote_input=lambda: "active" if allowed() else "off", cursor=cursor
     )
-    probe, more_limits = _lock_probe(name, env)
+    probe, more_limits = lock_probe(name, env)
     return Parts(
         owned=input_controller.OwnedInput(input_controller._WaylandBackend(screen=screen), allowed),
         frame=WaylandFrame(socket_path(env)),
         lock=probe,
         watch=EvdevWatcher,
-        shortcuts=Shortcuts(),
-        limits=kind.limits + more_limits,
+        shortcuts=shortcuts(name),
+        limits=more_limits + limits(name),
         closing=[screen],
     )
 

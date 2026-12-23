@@ -30,6 +30,10 @@ const (
 
 var sessionVariables = []string{"DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY"}
 
+// displayVariables are recorded too, but only the private desktop's launcher
+// reads them: a service that got DISPLAY could open windows in an X11 session.
+var displayVariables = []string{"DISPLAY", "XAUTHORITY"}
+
 // Available reports whether this host was booted with OpenRC and supports user
 // services. Tests replace it so results do not depend on the host.
 var Available = func() bool {
@@ -248,7 +252,7 @@ func Parse(script string) (program string, environment map[string]string) {
 
 const sessionDirectory = "noca-session"
 
-// SaveSession records where the caller's session bus and Wayland display are,
+// SaveSession records where the caller's session bus and display are,
 // for service scripts to restore. The files are private, live in the runtime
 // directory, and are refreshed before every start.
 func SaveSession() error {
@@ -260,7 +264,13 @@ func SaveSession() error {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return err
 	}
-	for _, name := range sessionVariables {
+	if os.Getenv("DISPLAY") != "" && os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("XDG_SESSION_TYPE") == "x11" {
+		// The user left an earlier Wayland session for this one.
+		if err := os.Remove(filepath.Join(directory, "WAYLAND_DISPLAY")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	for _, name := range append(append([]string{}, sessionVariables...), displayVariables...) {
 		// A caller outside the session must not erase what a session recorded.
 		if value := os.Getenv(name); value != "" {
 			if err := writeAtomic(directory, name, value); err != nil {

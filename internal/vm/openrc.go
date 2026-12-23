@@ -81,7 +81,12 @@ func (i RemoteServiceInstaller) preflightOpenRC() error {
 		}
 		missing = append(missing, description)
 	}
-	need("Xwayland (x11-base/xwayland)", "Xwayland")
+	wayland, x11 := os.Getenv("WAYLAND_DISPLAY") != "", os.Getenv("DISPLAY") != ""
+	if wayland || !x11 {
+		need("Xwayland (x11-base/xwayland)", "Xwayland")
+	} else {
+		need("Xephyr (x11-base/xorg-server with USE=xephyr)", "Xephyr")
+	}
 	need("xauth (x11-apps/xauth)", "xauth")
 	need("a window manager (x11-wm/openbox, icewm, jwm, xfwm4 or twm)", "openbox", "icewm", "jwm", "xfwm4", "twm")
 	need("dbus-daemon and dbus-send (sys-apps/dbus)", "dbus-daemon")
@@ -94,8 +99,8 @@ func (i RemoteServiceInstaller) preflightOpenRC() error {
 	if len(missing) > 0 {
 		return fmt.Errorf("the local desktop needs: %s", strings.Join(missing, "; "))
 	}
-	if os.Getenv("WAYLAND_DISPLAY") == "" {
-		return errors.New("the local desktop opens as a window in your Wayland session; run this from a terminal in that session")
+	if !wayland && !x11 {
+		return errors.New("the local desktop opens as a window in your session; run this from a terminal in that session")
 	}
 	return nil
 }

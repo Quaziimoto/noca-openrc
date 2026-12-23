@@ -406,6 +406,11 @@ class X11VisualNative:
         if callable(sync):
             sync()
 
+    def is_xwayland(self) -> bool:
+        """Whether this X server only shows windows inside a Wayland session."""
+        with self._lock:
+            return self._display is not None and bool(self._display.has_extension("XWAYLAND"))
+
     def _drop_display_locked(self) -> None:
         display, self._display = self._display, None
         if display is not None:
@@ -843,7 +848,10 @@ class X11VisualNative:
         return None
 
     def _stacking_surface_ids(self) -> tuple[int, ...]:
-        return self._property_values(self._root, "_NET_CLIENT_LIST_STACKING")
+        # xfwm4 leaves the first out until windows are first restacked.
+        return self._property_values(
+            self._root, "_NET_CLIENT_LIST_STACKING"
+        ) or self._property_values(self._root, "_NET_CLIENT_LIST")
 
     def _active_surface_id(self) -> int | None:
         values = self._property_values(self._root, "_NET_ACTIVE_WINDOW")

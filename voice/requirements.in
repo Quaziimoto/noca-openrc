@@ -2,3 +2,4 @@ sherpa-onnx==1.13.8
 sherpa-onnx-core==1.13.8
 numpy
 Pillow
+python-xlib==0.33

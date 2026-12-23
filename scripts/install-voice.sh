@@ -84,8 +84,9 @@ mv "$file" "$tmp_dir/models/silero_vad.onnx"
 cp -R "$source_dir/voice/noca_voice" "$tmp_dir/noca_voice"
 rm -rf "$tmp_dir/noca_voice/__pycache__" "$tmp_dir/uv" "$tmp_dir/pythons"
 mkdir "$tmp_dir/noca_voice/platform"
-for module in driftwm_ipc wayland_client; do
-	cp "$source_dir/controllers/computer_controller/platforms/linux/$module.py" "$tmp_dir/noca_voice/platform/"
+mkdir "$tmp_dir/noca_voice/platform/screen"
+for module in driftwm_ipc wayland_client screen/control_client; do
+	cp "$source_dir/controllers/computer_controller/platforms/linux/$module.py" "$tmp_dir/noca_voice/platform/$module.py"
 done
 PYTHONPATH="$tmp_dir" "$python" -c 'import noca_voice.desktop, noca_voice.speech, noca_voice.assistant' ||
 	fail "the voice program does not start"

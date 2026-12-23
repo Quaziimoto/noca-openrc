@@ -1,0 +1,3 @@
+# Used by scripts/install-screen.sh. jeepney speaks D-Bus: lock detection and KDE.
+-r requirements.txt
+jeepney==0.9.0

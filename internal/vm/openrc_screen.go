@@ -16,7 +16,7 @@ import (
 	"github.com/NVIDIA/NOCA/internal/openrc"
 )
 
-// A local target controls its private desktop, or the user's own driftwm session
+// A local target controls its private desktop, or the user's own session
 // while the link in the runtime directory exists. The runtime directory does not
 // survive a reboot, so sharing never starts by itself.
 
@@ -30,7 +30,12 @@ const (
 type ScreenStatus struct {
 	VM       string                `json:"vm"`
 	Shared   bool                  `json:"shared"`
+	Desktop  string                `json:"desktop,omitempty"`
 	Control  string                `json:"control,omitempty"`
+	Reason   string                `json:"reason,omitempty"`
+	Resume   string                `json:"resume,omitempty"`
+	Stop     string                `json:"stop,omitempty"`
+	Limits   []string              `json:"limits,omitempty"`
 	Services ServiceLifecycleState `json:"services"`
 }
 
@@ -57,13 +62,7 @@ func screenInstallRoot() (string, error) {
 	return filepath.Join(home, ".local", "share", "noca", "screen"), nil
 }
 
-func screenLink() (string, error) {
-	directory := os.Getenv("XDG_RUNTIME_DIR")
-	if !filepath.IsAbs(directory) {
-		return "", errors.New("XDG_RUNTIME_DIR is required to share the screen")
-	}
-	return filepath.Join(directory, screenLinkName), nil
-}
+func screenLink() (string, error) { return runtimePath(screenLinkName) }
 
 func screenShared() bool {
 	link, err := screenLink()
@@ -86,44 +85,57 @@ func (m *Manager) ScreenStatus(ctx context.Context, id string) (ScreenStatus, er
 func (m *Manager) screenStatus(ctx context.Context, services ServiceLifecycleStatus) ScreenStatus {
 	status := ScreenStatus{VM: services.VM, Shared: screenShared(), Services: services.State}
 	if status.Shared {
-		status.Control, _ = driftwmRemoteInput(ctx)
+		status.Desktop, status.Resume, status.Stop = screenBackend(), "Mod+Ctrl+R", "Mod+Ctrl+Escape"
+		if status.Desktop == driftwmBackend {
+			status.Control, _ = driftwmRemoteInput(ctx)
+			return status
+		}
+		if guard, err := askGuard(ctx, "status"); err == nil {
+			status.Control, status.Reason, status.Limits = guard.State, guard.Reason, guard.Limits
+			status.Resume, status.Stop = guard.Resume, guard.Stop
+		}
 	}
 	return status
 }
 
 // ScreenOn moves the target from its private desktop to the user's session and
 // gives it control. If that fails, the private desktop comes back.
-func (m *Manager) ScreenOn(ctx context.Context, id string) (ScreenStatus, error) {
+// The backend is empty, or a desktop that NOCA should assume.
+func (m *Manager) ScreenOn(ctx context.Context, id, backend string) (ScreenStatus, error) {
 	status := ScreenStatus{VM: id}
 	if err := m.requireLocalOpenRC(id); err != nil {
 		return status, err
 	}
-	root, err := screenInstallRoot()
+	python, err := screenPythonPath()
 	if err != nil {
 		return status, err
 	}
-	python := filepath.Join(root, screenPython)
-	if _, err := os.Stat(python); err != nil {
-		return status, errors.New("the screen controller is not installed; run scripts/install-screen.sh from the NOCA source first")
+	desktop, err := findDesktop(ctx, python, backend)
+	if err != nil {
+		return status, err
 	}
-	if _, err := driftwmRemoteInput(ctx); err != nil {
-		return status, fmt.Errorf("this session's driftwm cannot share its screen (it needs the remote-input command): %w", err)
+	if !desktop.Ready {
+		return status, fmt.Errorf("NOCA cannot share this screen: %s", strings.Join(desktop.Problems, "; "))
 	}
 	services, err := m.ServicesStatus(ctx, id)
 	if err != nil {
 		return status, err
 	}
-	if !screenShared() {
+	if !screenShared() || screenBackend() != desktop.Backend {
 		if _, err := m.ServicesStop(ctx, id); err != nil {
 			return status, err
 		}
+	}
+	err = saveScreenSession(desktop)
+	if err != nil {
+		return status, err
 	}
 	err = enableScreen(services.ActiveStage, python)
 	if err == nil {
 		services, err = m.ServicesStart(ctx, id)
 	}
 	if err == nil {
-		_, err = driftwmRemoteInput(ctx, "start")
+		_, err = remoteInput(ctx, "start")
 	}
 	if err != nil {
 		if _, offErr := m.ScreenOff(ctx, id); offErr != nil {
@@ -145,12 +157,15 @@ func (m *Manager) ScreenOff(ctx context.Context, id string) (ScreenStatus, error
 		return status, err
 	}
 	// The session may be gone, and then so is its control.
-	_, _ = driftwmRemoteInput(ctx, "stop")
+	_, _ = remoteInput(ctx, "stop")
 	// Stop while the link still says which executable owns the port.
 	if _, err := m.ServicesStop(ctx, id); err != nil {
 		return status, err
 	}
 	if err := os.Remove(link); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return status, err
+	}
+	if err := forgetScreenSession(); err != nil {
 		return status, err
 	}
 	services, err := m.ServicesStart(ctx, id)

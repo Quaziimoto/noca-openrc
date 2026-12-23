@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NOCA OpenRC port contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""driftwm: its control switch, and the mascot that shows what voice control is doing."""
+"""The switch that gives control, and the mascot that shows what voice control is doing."""
 
 import importlib.util
 import os
@@ -37,7 +37,7 @@ def _platform(name: str) -> ModuleType:
     """Load one dependency-free module of the computer controller, without the rest of it."""
     for folder in (_HERE / "platform", _HERE.parents[1] / "controllers/computer_controller/platforms/linux"):
         if (folder / f"{name}.py").is_file():
-            spec = importlib.util.spec_from_file_location(f"noca_voice_{name}", folder / f"{name}.py")
+            spec = importlib.util.spec_from_file_location(f"noca_voice_{name.replace('/', '_')}", folder / f"{name}.py")
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             return module
@@ -46,6 +46,22 @@ def _platform(name: str) -> ModuleType:
 
 ipc = _platform("driftwm_ipc")
 wayland = _platform("wayland_client")
+guard = _platform("screen/control_client")
+
+
+def screen_backend(env: Mapping[str, str]) -> str:
+    """The desktop that `noca vm screen on` recorded. Before there was a record, it was driftwm."""
+    try:
+        found = (Path(env["XDG_RUNTIME_DIR"]) / "noca-screen-session/NOCA_SCREEN_BACKEND").read_text()
+    except (KeyError, OSError):
+        return "driftwm"
+    return found.strip() or "driftwm"
+
+
+def open_switch(env: Mapping[str, str]):
+    if screen_backend(env) == "driftwm":
+        return DriftwmSwitch(env)
+    return guard.ControlClient(guard.control_path(env))
 
 
 class DriftwmSwitch:
@@ -129,7 +145,12 @@ class Label:
     """
 
     def __init__(self, env: Mapping[str, str], mouth: Callable[[], int | None] = lambda: None) -> None:
-        self._path, self._mouth = wayland.socket_path(env), mouth
+        if screen_backend(env) == "x11":
+            self._open = lambda: _X11Surface(env.get("DISPLAY"))
+        else:
+            path = wayland.socket_path(env)
+            self._open = lambda: _Surface(path)
+        self._mouth = mouth
         self._queue: queue.Queue = queue.Queue()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -167,18 +188,97 @@ class Label:
             try:
                 if wanted != shown:
                     if connection is None:
-                        connection = _Surface(self._path)
+                        connection = self._open()
                     connection.draw(mascot.draw(*wanted))
                     shown, checked = wanted, now
                 elif now - checked > 2:
-                    connection.wire.roundtrip()
+                    connection.check()
                     checked = now
-            except (wayland.WaylandError, OSError):
+            except (wayland.WaylandError, OSError, ImportError, _X11Lost):
                 # Voice control still works without its mascot.
                 connection, shown = None, None
                 time.sleep(1)
         if connection is not None:
-            connection.wire.close()
+            connection.close()
+
+
+class _X11Lost(Exception):
+    """The X server went away, or refused the window."""
+
+
+class _X11Surface:
+    """A window cut to the mascot's shape, so that it needs no compositor."""
+
+    def __init__(self, name: str | None) -> None:
+        from Xlib import X, display, error
+        from Xlib.ext import shape
+
+        self._x, self._shape, self._errors = X, shape, (error.XError, error.DisplayError, error.ConnectionClosedError)
+        try:
+            self._display = display.Display(name)
+            screen = self._display.screen()
+            self._size, self._depth = (screen.width_in_pixels, screen.height_in_pixels), screen.root_depth
+            self._corner = self._primary(screen.root)
+            self._window = screen.root.create_window(
+                0, 0, 1, 1, 0, self._depth, X.InputOutput, X.CopyFromParent, override_redirect=True
+            )
+            self._window.set_wm_name("noca-voice")
+            self._gc = self._window.create_gc()
+            self._window.shape_rectangles(shape.SO.Set, shape.SK.Input, 0, 0, 0, [])
+        except self._errors as found:
+            raise _X11Lost(str(found)) from found
+        self._shown = False
+
+    def _primary(self, root) -> tuple[int, int]:
+        """The bottom right corner of the main monitor."""
+        try:
+            main = root.xrandr_get_output_primary().output
+            info = self._display.xrandr_get_output_info(main, 0)
+            place = self._display.xrandr_get_crtc_info(info.crtc, 0)
+            return place.x + place.width, place.y + place.height
+        except (*self._errors, AttributeError):
+            return self._size
+
+    def check(self) -> None:
+        try:
+            self._window.configure(stack_mode=self._x.Above)
+            self._display.sync()
+        except (*self._errors, OSError) as found:
+            raise _X11Lost(str(found)) from found
+
+    def draw(self, image: Image.Image) -> None:
+        width, height = image.size
+        x, shape = self._x, self._shape
+        solid = image.getchannel("A").point(lambda alpha: 255 if alpha > 127 else 0).convert("1", dither=Image.Dither.NONE)
+        # X bitmaps have the leftmost pixel in the lowest bit.
+        bits = solid.tobytes("raw", "1;R")
+        pixels = image.convert("RGBX").tobytes("raw", "BGRX")
+        try:
+            mask = self._window.create_pixmap(width, height, 1)
+            pen = mask.create_gc(foreground=1, background=0)
+            stride = -(-width // 8)
+            padded = -(-width // 32) * 4
+            rows = [bits[row * stride : (row + 1) * stride].ljust(padded, b"\0") for row in range(height)]
+            mask.put_image(pen, 0, 0, width, height, x.XYPixmap, 1, 0, b"".join(rows))
+            self._window.configure(
+                x=self._corner[0] - width - 8, y=self._corner[1] - height - 12, width=width, height=height, stack_mode=x.Above
+            )
+            self._window.shape_mask(shape.SO.Set, shape.SK.Bounding, 0, 0, mask)
+            if not self._shown:
+                self._window.map()
+                self._shown = True
+            step = max(1, 200_000 // (width * 4))  # X limits the size of one request.
+            for top in range(0, height, step):
+                part = pixels[top * width * 4 : (top + step) * width * 4]
+                self._window.put_image(self._gc, 0, top, width, len(part) // (width * 4), x.ZPixmap, self._depth, 0, part)
+            pen.free()
+            mask.free()
+            self._display.sync()
+        except (*self._errors, OSError) as found:
+            raise _X11Lost(str(found)) from found
+
+    def close(self) -> None:
+        self._display.close()
 
 
 class _Surface:
@@ -198,6 +298,12 @@ class _Surface:
         wire.request(shell, 0, self._layer, self._surface, 0, overlay, "noca-voice")
         wire.request(self._layer, 1, bottom | right)
         wire.request(self._layer, 3, 0, 12, 0, 0)
+
+    def check(self) -> None:
+        self.wire.roundtrip()
+
+    def close(self) -> None:
+        self.wire.close()
 
     def _on_layer(self, opcode: int, fields) -> None:
         if opcode == 0:

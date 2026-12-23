@@ -116,7 +116,7 @@ def sway_windows(tree: dict, layout: ScreenLayout) -> tuple[PlacedWindow, ...]:
             title=node.get("name") or None,
             app_id=node.get("app_id") or names.get("class") or None,
             pid=node["pid"] or None,
-            bounds=bounds or NativeRect(0, 0, 1, 1),
+            bounds=bounds,
             visible=visible,
             focused=bool(node.get("focused")),
         )
@@ -196,7 +196,7 @@ def hyprland_windows(
                 title=client.get("title") or None,
                 app_id=client.get("class") or None,
                 pid=client["pid"] if client.get("pid", 0) > 0 else None,
-                bounds=bounds or NativeRect(0, 0, 1, 1),
+                bounds=bounds,
                 visible=bool(on_screen and bounds),
                 focused=client["address"] == (active or {}).get("address"),
             )

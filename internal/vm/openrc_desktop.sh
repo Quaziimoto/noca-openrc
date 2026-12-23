@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Runs the NOCA controllers in their own X11 desktop, shown as one window in the
-# user's Wayland session, or in that session itself after `noca vm screen on`. OpenRC's supervise-daemon supervises this script: it
-# stays in the foreground, exits when any part dies, and takes everything with it.
+# user's session, or in that session itself after `noca vm screen on`. OpenRC's
+# supervise-daemon supervises this script: it stays in the foreground, exits when
+# any part dies, and takes everything with it.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -41,14 +42,40 @@ fi
 
 # run_executables.sh is not used here: it opens the X display to every local user.
 share_screen() {
-  local python browser_port=35427
+  local python browser_port=35427 name file guard=()
   python=$(readlink -f ./screen_controller)
-  : "${WAYLAND_DISPLAY:?the Wayland session is not running}"
+  # `noca vm screen on` left here which desktop this is and where it answers.
+  export NOCA_SCREEN_BACKEND=driftwm XDG_SESSION_TYPE=wayland
+  for name in NOCA_SCREEN_BACKEND WAYLAND_DISPLAY DISPLAY XAUTHORITY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE \
+    NIRI_SOCKET XDG_SESSION_ID XDG_CURRENT_DESKTOP; do
+    file=$XDG_RUNTIME_DIR/noca-screen-session/$name
+    if [ -r "$file" ]; then export "$name=$(cat "$file")"; fi
+  done
+  if [ "$NOCA_SCREEN_BACKEND" = x11 ]; then
+    unset WAYLAND_DISPLAY
+    export XDG_SESSION_TYPE=x11
+    : "${DISPLAY:?the X11 session is not running}"
+  else
+    : "${WAYLAND_DISPLAY:?the Wayland session is not running}"
+  fi
   mkdir -p logs
-  export XDG_SESSION_TYPE=wayland NOCA_SERVICE_CREDENTIAL_FORMAT=sha256-v1
+  export NOCA_SERVICE_CREDENTIAL_FORMAT=sha256-v1
   export NOCA_SERVICE_TLS_KEY_FILE="${CREDENTIALS_DIRECTORY:?}/noca-tls-key"
   export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
   unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
+
+  local source=${python%/python/bin/*}/source
+  if [ "$NOCA_SCREEN_BACKEND" != driftwm ]; then
+    # driftwm guards the screen itself. Elsewhere this does, and nothing works without it.
+    rm -f "$XDG_RUNTIME_DIR/noca-control/socket"
+    PYTHONPATH="$source" "$python" -m computer_controller.platforms.linux.screen.control > logs/noca_control.log 2>&1 &
+    guard=($!)
+    for _ in {1..100}; do
+      if [ -S "$XDG_RUNTIME_DIR/noca-control/socket" ]; then break; fi
+      kill -0 "${guard[0]}" 2>/dev/null || { cat logs/noca_control.log >&2; exit 1; }
+      sleep 0.1
+    done
+  fi
 
   export NOCA_BROWSER_ROOT="$HOME/.noca-browsers"
   export BROWSER_USER_DATA_DIR="$NOCA_BROWSER_ROOT/profile/default"
@@ -65,10 +92,9 @@ share_screen() {
   local browser=$!
   "$PWD/terminal_controller" > logs/terminal_controller.log 2>&1 &
   local terminal=$!
-  local source=${python%/python/bin/*}/source
-  NOCA_SCREEN_BACKEND=driftwm COMPUTER_INTERACTION_PORT=8000 PYTHONPATH="$source" \
+  COMPUTER_INTERACTION_PORT=8000 PYTHONPATH="$source" \
     "$python" "$source/computer_controller/run_server.py" > logs/computer_controller.log 2>&1 &
-  supervise "$browser" "$terminal" $!
+  supervise "$browser" "$terminal" $! "${guard[@]}"
 }
 if [ -x ./screen_controller ]; then share_screen; exit 1; fi
 
@@ -78,14 +104,25 @@ export XAUTHORITY="$state/xauthority"
 (umask 077 && : > "$XAUTHORITY")
 xauth -q -f "$XAUTHORITY" add :0 . "$cookie"
 mkfifo "$state/display"
-Xwayland -displayfd 3 -auth "$XAUTHORITY" -geometry "${NOCA_DESKTOP_GEOMETRY:-1280x800}" -noreset -nolisten tcp 3>"$state/display" &
+size=${NOCA_DESKTOP_GEOMETRY:-1280x800} session=$XDG_RUNTIME_DIR/noca-session
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  Xwayland -displayfd 3 -auth "$XAUTHORITY" -geometry "$size" -noreset -nolisten tcp 3>"$state/display" &
+elif [ -r "$session/DISPLAY" ]; then
+  # An X11 session: Xephyr shows the desktop as a window there.
+  outer=$HOME/.Xauthority
+  if [ -r "$session/XAUTHORITY" ]; then outer=$(cat "$session/XAUTHORITY"); fi
+  DISPLAY=$(cat "$session/DISPLAY") XAUTHORITY=$outer \
+    Xephyr -displayfd 3 -auth "$XAUTHORITY" -screen "$size" -title NOCA -noreset -nolisten tcp 3>"$state/display" &
+else
+  echo "No graphical session is known; run noca from a terminal in your desktop" >&2; exit 1
+fi
 xserver=$!
-read -r -t 20 number < "$state/display" || { echo "Xwayland did not start; is the Wayland session running?" >&2; exit 1; }
+read -r -t 20 number < "$state/display" || { echo "The private desktop did not start; is your session running?" >&2; exit 1; }
 export DISPLAY=":$number"
 xauth -q -f "$XAUTHORITY" add "$DISPLAY" . "$cookie"
 
 # Applications here must use this desktop, not the user's own session.
-unset WAYLAND_DISPLAY WAYLAND_SOCKET SWAYSOCK
+unset WAYLAND_DISPLAY WAYLAND_SOCKET SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET
 export XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$state/bus"
 dbus-daemon --session --nofork --nopidfile --address="$DBUS_SESSION_BUS_ADDRESS" &

@@ -164,7 +164,7 @@ class Assistant:
         timer.start()
 
     def watch(self) -> None:
-        """Called twice a second: follow what the user does in driftwm."""
+        """Called twice a second: follow what the user does to the switch."""
         if self._control.lost():
             self.stop()
             return

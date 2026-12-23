@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NOCA OpenRC port contributors
 # SPDX-License-Identifier: Apache-2.0
 
-# Installs the computer controller that can use your own driftwm session, for
+# Installs the computer controller that can use your own screen, for
 # `noca vm screen on`. NVIDIA's package has no Wayland support, so this one runs
 # from this checkout's source, in a Python of its own. Run it again after
 # `git pull` to update. See docs/openrc.md.
@@ -43,12 +43,12 @@ done
 
 echo "Installing the controller..."
 "$uv" pip install --quiet --python "$tmp_dir/python/bin/python$python_version" \
-	--break-system-packages -r "$source_dir/computer_controller/requirements.txt"
+	--break-system-packages -r "$source_dir/computer_controller/requirements-screen.txt"
 mkdir "$tmp_dir/source"
 cp -R "$source_dir/computer_controller" "$source_dir/service_transport.py" "$tmp_dir/source/"
 rm -rf "$tmp_dir/source/computer_controller/tests" "$tmp_dir/uv" "$tmp_dir/pythons"
 PYTHONPATH="$tmp_dir/source" "$tmp_dir/python/bin/python$python_version" -c \
-	'import computer_controller.main, computer_controller.platforms.linux.driftwm_input' ||
+	'import computer_controller.main, computer_controller.platforms.linux.driftwm_input, computer_controller.platforms.linux.screen.probe, jeepney' ||
 	fail "the controller does not start"
 
 rm -rf "$screen_dir"
