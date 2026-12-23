@@ -12,6 +12,12 @@ from .control import Control
 from .listener import Listener
 from .wake import WakePhrase, is_stop, is_yes
 
+# What the bubble shows while a tool is used.
+_DOING = {
+    "WebSearch": "Searching the web", "look": "Looking at the screen", "open_app": "Opening", "wait": "Waiting",
+    "browser_open": "Opening a web page", "browser_read": "Reading the page", "type_text": "Typing",
+}  # fmt: skip
+
 ANSWER_SECONDS = 20.0
 READING_SPEED = 18.0  # characters a second
 
@@ -28,7 +34,9 @@ class Assistant:
     def __init__(self, phrase: WakePhrase, control: Control, voice, label, agent_factory: Callable) -> None:
         self._phrase, self._control, self._voice, self._label = phrase, control, voice, label
         self.listener: Listener | None = None
-        self.agent = agent_factory(self.finished)
+        self._words = ""  # Said by Claude, not yet known to be the answer.
+        self._told_doing = False
+        self.agent = agent_factory(self.finished, self.doing)
         self._answer: queue.Queue | None = None
         self._speech: queue.Queue = queue.Queue()
         self._paused = self._told = False
@@ -42,14 +50,16 @@ class Assistant:
     def idle(self) -> None:
         self._label.show("listening")
 
-    def say(self, text: str, then: Callable[[], None] | None = None) -> None:
-        self._speech.put((text, then))
+    def say(self, text: str, then: Callable[[], None] | None = None, *, task: int | None = None) -> None:
+        self._speech.put((text, then, task))
 
     def _speak(self) -> None:
         while True:
-            text, then = self._speech.get()
+            text, then, task = self._speech.get()
             try:
-                self._voice.say(text)
+                # Words about work in progress are worth nothing once it is over.
+                if task is None or (self._control.working and task == self._control.current()):
+                    self._voice.say(text)
             finally:
                 if then is not None:
                     then()
@@ -64,6 +74,8 @@ class Assistant:
             self._voice.silence()
             self._voice.chime()
             self._label.show("heard", "Listening...")
+        elif kind == "hearing":
+            self._label.show("heard", "Listening...", text)
         elif kind == "missed":
             self._voice.chime(up=False)
             self._back()
@@ -87,6 +99,7 @@ class Assistant:
             self.say(refusal, self._back)
             return
         self._request, self._paused, self._told = text, False, False
+        self._words, self._told_doing = "", False
         self._label.show("working", "Working", text)
         # Asking can wait for an interrupted request to end; listening must not.
         threading.Thread(target=self._ask_agent, args=(text, self._control.current()), daemon=True).start()
@@ -97,6 +110,22 @@ class Assistant:
                 self.agent.ask(text)
         except OSError:
             self.finished("", False)
+
+    def doing(self, words: str, tool: dict | None) -> None:
+        """Claude said something or uses a tool. Words before a tool are not the answer."""
+        if not self._control.working:
+            return
+        if tool is None:
+            self._words = words
+            return
+        words, self._words = self._words, ""
+        if words.strip() and not self._told_doing:
+            self._told_doing = True
+            self.say(spoken_and_shown(words)[0], task=self._control.current())
+        name = str(tool.get("name")).removeprefix("mcp__noca__")
+        if name != "ask_user" and not self._paused:
+            detail = (tool.get("input") or {}).get({"WebSearch": "query", "open_app": "name", "browser_open": "url"}.get(name), "")
+            self._label.show("working", _DOING.get(name, "Working"), str(detail)[:120] or self._request)
 
     # -- endings
 

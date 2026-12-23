@@ -60,8 +60,9 @@ class Engines:
         config = so.VadModelConfig()
         config.silero_vad.model = str(models / "silero_vad.onnx")
         config.silero_vad.min_silence_duration = 0.1
+        config.silero_vad.max_speech_duration = 70
         config.sample_rate = RATE
-        self._vad = so.VoiceActivityDetector(config, buffer_size_in_seconds=30)
+        self._vad = so.VoiceActivityDetector(config, buffer_size_in_seconds=80)
         asr = models / "asr"
         self._recogniser = so.OfflineRecognizer.from_transducer(
             encoder=str(asr / "encoder.int8.onnx"), decoder=str(asr / "decoder.int8.onnx"),

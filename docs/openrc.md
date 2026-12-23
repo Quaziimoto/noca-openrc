@@ -161,6 +161,9 @@ shows what it heard and what it is doing. She says the answer aloud, and her spe
 shows any details. Touching the mouse or keyboard pauses a task: she falls asleep until you
 press `Mod+Ctrl+R`, and the task ends after two minutes. Clicks go through her.
 
+You can pause to think: she shows what she has heard so far, and starts about two seconds
+after a finished sentence, or four after one that breaks off ("open my..."). "Stop" works sooner.
+
 - **The phrase alone gives control of your screen**, whoever says it: a video can too. The
   frame turns orange, and control ends with the task. It does nothing while the screen is
   locked.

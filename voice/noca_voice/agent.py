@@ -19,6 +19,9 @@ makes no sense or could mean very different things, use ask_user.
 
 - The cartoon girl with cat ears in the bottom right corner of the screen, and her speech bubble, are you. Clicks go
   through to what is behind them.
+- Be quick. The user waits in silence: before a web search, or work that takes more than one or two steps, first
+  write one very short sentence, such as "Let me look that up", and use the tool in the same turn. It is read aloud
+  at once. Do that only once. Take the shortest way, and do not check again what a tool's answer already shows.
 - Look before you act, and check the result afterwards. The user's own windows are open: do not
   close, change or type into anything the request does not need.
 - Open applications with open_app, never by guessing what an icon means. When the user says "my browser", or
@@ -58,10 +61,14 @@ def environment(env: Mapping[str, str]) -> dict[str, str]:
 
 
 class Agent:
-    """`done(text, ok)` is called once for each request, from a reader thread."""
+    """`done(text, ok)` is called once for each request, from a reader thread.
 
-    def __init__(self, arguments: list[str], cwd: str, done: Callable[[str, bool], None], *, log=sys.stderr) -> None:
+    Until then `doing(words, tool)` is called with what Claude says or the tool it uses.
+    """
+
+    def __init__(self, arguments: list[str], cwd: str, done: Callable[[str, bool], None], *, doing: Callable[[str, dict | None], None] = lambda words, tool: None, log=sys.stderr) -> None:
         self._arguments, self._cwd, self._done, self._log = arguments, cwd, done, log
+        self._doing = doing
         self._lock = threading.Condition()
         self._process: subprocess.Popen | None = None
         self._busy = False
@@ -123,6 +130,10 @@ class Agent:
                 message = json.loads(line)
             except ValueError:
                 continue
+            if message.get("type") == "assistant" and self._busy:
+                for part in message["message"].get("content") or []:
+                    if part.get("type") in ("text", "tool_use"):
+                        self._doing(part.get("text") or "", part if part["type"] == "tool_use" else None)
             if message.get("type") == "result":
                 ok = message.get("subtype") == "success" and not message.get("is_error")
                 self._finish(process, str(message.get("result") or ""), ok)

@@ -21,7 +21,7 @@ from noca_voice.assistant import Assistant, spoken_and_shown
 from noca_voice.control import Control, Refused
 from noca_voice.listener import BLOCK, RATE, Listener
 from noca_voice.tools import TOOLS, ScreenTools, answer
-from noca_voice.wake import WakePhrase, is_stop, is_yes
+from noca_voice.wake import WakePhrase, is_stop, is_yes, sounds_unfinished
 
 NOCA = WakePhrase("Hey Noca")
 
@@ -63,6 +63,13 @@ class WakeTests(unittest.TestCase):
             self.assertFalse(is_yes(text), text)
 
 
+    def test_a_hanging_sentence_is_noticed(self):
+        for text in ("open my", "look up", "Search for.", "open my browser and", "tell me what the...", "um."):
+            self.assertTrue(sounds_unfinished(text), text)
+        for text in ("open my browser.", "What time is it?", "stop", ""):
+            self.assertFalse(sounds_unfinished(text), text)
+
+
 class FakeSpeech:
     """Blocks carry their meaning: 0 silence, 1 speech, 2 speech with the phrase."""
 
@@ -96,8 +103,28 @@ class ListenerTests(unittest.TestCase):
         self.spot()
         self.assertEqual(self.events, [("wake", "")])
         self.play(1, 2)
-        self.play(0, 1)
-        self.assertEqual(self.events[1:], [("command", "open my mail")])
+        self.play(0, 1.9)
+        self.assertEqual(self.events[1:], [("hearing", "open my mail"), ("command", "open my mail")])
+
+    def test_a_pause_in_the_middle_does_not_end_the_request(self):
+        self.speech.texts = ["Hey Noka", "Hey Noka, open my browser.", "Hey Noka, open my browser and", "Hey Noka, open my browser and go to maps."]
+        self.spot()
+        self.play(1, 1)
+        self.play(0, 1.2)
+        self.play(1, 1)
+        self.play(0, 2.7)  # "and" asks for more patience.
+        self.assertNotIn("command", [kind for kind, _ in self.events])
+        self.play(1, 1)
+        self.play(0, 1.9)
+        self.assertEqual(self.events[-1], ("command", "open my browser and go to maps"))
+
+    def test_a_long_request_is_taken_whole(self):
+        self.speech.texts = ["Hey Noka", "Hey Noka, a long story"]
+        self.spot()
+        self.play(1, 45)
+        self.assertEqual(self.events, [("wake", "")])
+        self.play(0, 1.9)
+        self.assertEqual(self.events[-1], ("command", "a long story"))
 
     def test_the_last_phrase_in_one_breath_counts(self):
         self.speech.texts = ["Hey Noka", "Hey Noka, look at the screen. Hey Noga, stop"]
@@ -111,13 +138,13 @@ class ListenerTests(unittest.TestCase):
         self.spot()
         self.play(0, 3)
         self.play(1, 1)
-        self.play(0, 1)
-        self.assertEqual(self.events, [("wake", ""), ("command", "Open my mail.")])
+        self.play(0, 1.9)
+        self.assertEqual(self.events, [("wake", ""), ("hearing", "Open my mail."), ("command", "Open my mail.")])
 
     def test_the_name_alone_times_out(self):
         self.speech.texts = ["Hey Noka", "Hey Noka."]
         self.spot()
-        self.play(0, 9)
+        self.play(0, 11)
         self.assertEqual(self.events, [("wake", ""), ("missed", "")])
 
     def test_a_lookalike_does_nothing(self):
@@ -136,7 +163,7 @@ class ListenerTests(unittest.TestCase):
         self.listener.expect_answer(20)
         self.play(0, 5)
         self.play(1, 0.5)
-        self.play(0, 1)
+        self.play(0, 1.9)
         self.assertEqual(self.events, [("answer", "Yes.")])
         self.listener.expect_answer(20)
         self.play(0, 19)
@@ -155,7 +182,7 @@ class ListenerTests(unittest.TestCase):
     def test_an_endless_sentence_ends(self):
         self.speech.texts = ["Hey Noka", "Hey Noka, blah"]
         self.spot()
-        self.play(1, 21)
+        self.play(1, 61)
         self.assertEqual(self.events[-1], ("command", "blah"))
 
 
@@ -409,7 +436,8 @@ class FakeVoice:
 
 
 class FakeAgent:
-    def __init__(self, done):
+    def __init__(self, done, doing):
+        self.doing = doing
         self.done, self.asked, self.interrupted = done, [], 0
 
     def ask(self, text):
@@ -449,6 +477,20 @@ class AssistantTests(unittest.TestCase):
         self.until(lambda: self.voice.said == ["Your mail is open."])
         self.assertEqual(self.switch.value, "off")
         self.until(lambda: self.label.shown[-1][0] == "listening")
+
+    def test_what_is_going_on_is_said_once_and_shown(self):
+        self.assistant.heard("command", "weather in paris")
+        self.until(lambda: self.agent.asked)
+        search = {"name": "WebSearch", "input": {"query": "paris weather"}}
+        self.agent.doing("Let me look that up.", None)
+        self.agent.doing("", search)
+        self.assertEqual(self.label.shown[-1], ("working", "Searching the web", "paris weather"))
+        self.agent.doing("One more search.", None)
+        self.agent.doing("", search)
+        self.until(lambda: self.voice.said == ["Let me look that up."])
+        self.agent.doing("It is cold.", None)
+        self.agent.done("It is cold.", True)
+        self.until(lambda: self.voice.said == ["Let me look that up.", "It is cold."])
 
     def test_stop_takes_control_away_before_anything_else(self):
         self.assistant.heard("command", "open mail")

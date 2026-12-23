@@ -137,7 +137,7 @@ def run(options: argparse.Namespace) -> None:
     label = Label(os.environ, voice.mouth)
     assistant = Assistant(
         phrase, control, voice, label,
-        lambda done: Agent(command(bridge, phrase.phrase.split()[-1], options.model), workplace, done),
+        lambda done, doing: Agent(command(bridge, phrase.phrase.split()[-1], options.model), workplace, done, doing=doing),
     )  # fmt: skip
     tools = ScreenTools(noca, control, assistant.ask)
     assistant.listener = Listener(engines, phrase, assistant.heard)

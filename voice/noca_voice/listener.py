@@ -10,14 +10,17 @@ from typing import Protocol
 
 import numpy as np
 
-from .wake import WakePhrase
+from .wake import WakePhrase, is_stop, sounds_unfinished
 
 RATE = 16000
 BLOCK = 512
 _LOOKBACK = int(1.9 * RATE)
-_PAUSE_ENDS = 0.8
-_LONGEST = 20.0
-_COMMAND_WAIT = 6.0
+# A pause this long is looked at. What was said so far decides how long to wait for more.
+_PAUSE_CHECK = 0.7
+_PAUSE_ENDS = 1.7
+_PAUSE_UNFINISHED = 3.5
+_LONGEST = 60.0
+_COMMAND_WAIT = 8.0
 
 
 class Speech(Protocol):
@@ -26,10 +29,17 @@ class Speech(Protocol):
     def text(self, samples: np.ndarray) -> str: ...
 
 
+def _patience(text: str) -> float:
+    if is_stop(text):
+        return 0.0
+    return _PAUSE_UNFINISHED if sounds_unfinished(text) else _PAUSE_ENDS
+
+
 class Listener:
     """Feed it blocks from one thread; `events` is called from that thread.
 
-    Events: ("wake", ""), ("command", text), ("missed", "") and ("answer", text or None).
+    Events: ("wake", ""), ("hearing", text so far), ("command", text), ("missed", "")
+    and ("answer", text or None).
     """
 
     def __init__(self, speech: Speech, phrase: WakePhrase, events: Callable[[str, str | None], None]) -> None:
@@ -44,6 +54,7 @@ class Listener:
         self._recorded: list[np.ndarray] = []
         self._confirmed = self._heard = False
         self._silence = self._elapsed = 0.0
+        self._so_far: str | None = None  # Recognised in the current pause.
 
     def expect_answer(self, seconds: float) -> None:
         """Take the next sentence as an answer, without the wake phrase."""
@@ -85,6 +96,8 @@ class Listener:
         step = len(block) / RATE
         self._elapsed += step
         self._silence = 0.0 if speaking else self._silence + step
+        if speaking:
+            self._so_far = None
         if speaking and not self._heard:
             self._heard = True
             # Keep a little of what came before, or the first sound is cut off.
@@ -97,15 +110,25 @@ class Listener:
     def _said(self) -> str:
         return self._speech.text(np.concatenate(self._recorded))
 
+    def _look_at_pause(self) -> bool:
+        """Recognise what was said, once for each pause. False while there is no pause."""
+        if self._silence < _PAUSE_CHECK and self._elapsed < _LONGEST:
+            return False
+        if self._so_far is None:
+            self._so_far = self._said()
+        return True
+
     def _feed_answer(self) -> list[tuple[str, str | None]]:
         if not self._heard:
             if self._elapsed < (self._answer_wait or 0):
                 return []
             answer = None
-        elif self._silence >= _PAUSE_ENDS or self._elapsed >= _LONGEST:
-            answer = self._said() or None
         else:
-            return []
+            if not self._look_at_pause():
+                return []
+            if self._elapsed < _LONGEST and self._silence < _patience(self._so_far):
+                return []
+            answer = self._so_far or None
         self._answer_wait = None
         self._reset()
         return [("answer", answer)]
@@ -116,19 +139,26 @@ class Listener:
                 return []
             self._reset()
             return [("missed", "")]
-        if self._silence < _PAUSE_ENDS and self._elapsed < _LONGEST:
+        new = self._so_far is None
+        if not self._look_at_pause():
             return []
-        text = self._said()
+        text = self._so_far
         confirmed = self._confirmed
         command = self._phrase.command(text, anywhere=True)
         # "Hey Noca, open ... Hey Noca, stop": the last one counts.
         while command and (later := self._phrase.command(command, anywhere=True)) is not None:
             command = later
-        self._reset()
         if command is None:
             if not confirmed:
+                self._reset()
                 return []
             command = text.strip()
+        if command and self._elapsed < _LONGEST and self._silence < _patience(command):
+            if not new:
+                return []
+            self._confirmed = True
+            return [*([] if confirmed else [("wake", "")]), ("hearing", command)]
+        self._reset()
         events: list[tuple[str, str | None]] = [] if confirmed else [("wake", "")]
         if command:
             return [*events, ("command", command)]

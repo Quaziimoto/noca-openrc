@@ -84,6 +84,20 @@ def is_stop(command: str) -> bool:
     return bool(_STOP.fullmatch(" ".join(_WORD.findall(command.lower()))))
 
 
+# A sentence that ends in one of these goes on after a pause.
+_DANGLING = frozenset(
+    "a an the my your his her its our their this these some any every and or but so because if when while which who "
+    "whose that then than as to for from with without of in on at by about into onto over under between is are was "
+    "were be can could will would should please also maybe um uh uhm hmm er like say says saying called named "
+    "find show up open search look write type tell ask remind send play go put make get give want need me".split()
+)
+
+
+def sounds_unfinished(text: str) -> bool:
+    words = _WORD.findall(text.lower())
+    return text.rstrip().endswith(("...", ",", "-")) or bool(words) and words[-1] in _DANGLING
+
+
 def is_yes(answer: str | None) -> bool:
     """Only a clear yes. Anything else, silence included, is a no."""
     return answer is not None and bool(_YES.fullmatch(" ".join(_WORD.findall(answer.lower()))))

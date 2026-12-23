@@ -17,7 +17,7 @@ from . import apps
 from .control import Control, Refused
 
 VIEW_WIDTH = 1536
-APP_WAIT = 12  # looks for a new window, each after settling
+APP_WAIT = 6.0  # seconds for a new window to appear
 PAGE_CHARACTERS = 40000
 FRESH_SECONDS = 25.0  # NOCA forgets a screenshot after 30.
 _DIRECTIONS = ["up", "down", "left", "right"]
@@ -39,7 +39,7 @@ TOOLS = [
     ("press_keys", "Press one key or a chord, such as ['enter'] or ['ctrl','l'].", _schema("keys", keys={"type": "array", "items": _TEXT, "minItems": 1, "maxItems": 4})),
     ("open_app", "Open one of the user's installed applications by name. 'browser', 'file manager', 'mail' and 'text editor' open their default one. Always use this instead of clicking an icon you would have to guess.", _schema("name", name=_TEXT)),
     ("wait", "Wait for the screen to change, then look.", _schema("seconds", seconds={"type": "number", "minimum": 0.2, "maximum": 10})),
-    ("browser_open", "Open a web address in NOCA's own browser window, which is not the user's. For using or reading a website yourself.", _schema("url", url=_TEXT)),
+    ("browser_open", "Open a web address in NOCA's own browser window, which is not the user's. For using or reading a website yourself. Returns the text of the page: no need to read it again.", _schema("url", url=_TEXT)),
     ("browser_read", "Read the text and numbered elements of the page in NOCA's browser. Long pages come in parts.", _schema(start=_INT)),
     ("browser_scroll", "Scroll the page in NOCA's browser to load or reach more of it.", _schema("direction", direction={"enum": ["up", "down"]})),
     ("browser_click", "Click a numbered element in NOCA's browser.", _schema("index", index=_INT)),
@@ -51,7 +51,7 @@ TOOLS = [
 class ScreenTools:
     """`send(service, method, path, body)` and `view()` reach NOCA through the sandbox."""
 
-    def __init__(self, noca, control: Control, ask: Callable[[str, bool], str], *, settle: float = 0.6) -> None:
+    def __init__(self, noca, control: Control, ask: Callable[[str, bool], str], *, settle: float = 0.35) -> None:
         self._noca, self._control, self._ask, self._settle = noca, control, ask, settle
         self._state_id: str | None = None
         self._looked_at = 0.0
@@ -79,7 +79,7 @@ class ScreenTools:
 
     # -- the screen
 
-    def _do_look(self, monitor: int | None = None) -> list[dict]:
+    def _do_look(self, monitor: int | None = None, *, focused: bool = False) -> list[dict]:
         self._guard()
         self._looked_at = time.monotonic()
         self._state_id, picture = self._noca.view()
@@ -89,7 +89,11 @@ class ScreenTools:
             (int(b["x"]), int(b["y"]), int(b["width"]), int(b["height"])) for b in displays
         ) or [(0, 0, *picture.size)]
         self._scales = [min(1.0, VIEW_WIDTH / width) for _, _, width, _ in self._monitors]
-        content = [_text("Windows: " + json.dumps(self._windows(roots)))]
+        windows = self._windows(roots)
+        if focused and monitor is None:
+            # One picture is quicker to send and to understand than all of them.
+            monitor = next((window["monitor"] for window in windows if window["focused"]), None)
+        content = [_text("Windows: " + json.dumps(windows))]
         for index, (x, y, width, height) in enumerate(self._monitors, 1):
             if monitor in (None, index):
                 scale = self._scales[index - 1]
@@ -128,7 +132,7 @@ class ScreenTools:
             return [_text("NOT done: your picture was too old. This is the screen now; try again."), *self._do_look()]
         self._send("computer", "POST", path, {"state_id": self._state_id, **body})
         time.sleep(self._settle)
-        return self._do_look(monitor)
+        return self._do_look(monitor, focused=True)
 
     def _do_click(self, monitor: int, x: int, y: int, button: str = "left", count: int = 1) -> list[dict]:
         return self._act("/mouse/click", monitor, target=self._point(monitor, x, y), button=button, count=count)
@@ -162,12 +166,11 @@ class ScreenTools:
         before = self._count_windows()
         self._guard()
         apps.start(found[0], os.environ)
-        for _ in range(APP_WAIT):
-            time.sleep(self._settle)
-            if self._count_windows() > before:
-                break
+        deadline = time.monotonic() + APP_WAIT
+        while self._count_windows() <= before and time.monotonic() < deadline:
+            time.sleep(0.15)
         time.sleep(self._settle)
-        return [_text(f"Started {found[0].name}. If you see no new window yet, wait."), *self._do_look()]
+        return [_text(f"Started {found[0].name}. If you see no new window yet, wait."), *self._do_look(focused=True)]
 
     def _count_windows(self) -> int:
         roots = self._send("computer", "GET", "/accessibility/windows")["data"]["roots"]
@@ -188,7 +191,6 @@ class ScreenTools:
         if not url.lower().startswith(("http://", "https://")):
             raise Refused("Only http and https addresses.")
         self._page("/navigation/go_to_url", url=url)
-        time.sleep(self._settle)
         return self._do_browser_read()
 
     def _do_browser_read(self, start: int = 0) -> list[dict]:
