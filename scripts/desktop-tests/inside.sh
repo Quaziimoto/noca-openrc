@@ -54,6 +54,6 @@ esac
 for _ in $(seq 100); do [ -e /tmp/ready ] && break; sleep 0.1; done
 [ -e /tmp/ready ] || { echo "$desktop did not start"; tail -25 /tmp/log; exit 2; }
 set -a; . /tmp/env; set +a
-"${PYTHON:-python3}" /src/scripts/desktop-tests/live.py "$backend"; code=$?
+PYTHONPATH=$PYTHONPATH:/src/voice "${PYTHON:-python3}" "/src/scripts/desktop-tests/${2:-live}.py" "$backend" $3; code=$?
 [ $code = 0 ] || tail -5 /tmp/log
 exit $code

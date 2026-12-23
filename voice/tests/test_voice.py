@@ -267,7 +267,7 @@ class FakeNoca:
 
     def send(self, service, method, path, body):
         self.sent.append((path, body))
-        if path == "/accessibility/windows":
+        if path in ("/accessibility/roots", "/accessibility/windows"):
             def root(kind, x, width, **more):
                 return {"kind": kind, "bounds": {"x": x, "y": 0, "width": width, "height": 1080}, **more}
             return 200, {"ok": True, "data": {"roots": [

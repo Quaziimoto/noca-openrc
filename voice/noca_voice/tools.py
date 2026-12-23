@@ -83,7 +83,8 @@ class ScreenTools:
         self._guard()
         self._looked_at = time.monotonic()
         self._state_id, picture = self._noca.view()
-        roots = self._send("computer", "GET", "/accessibility/windows")["data"]["roots"]
+        # Not /accessibility/windows: that leaves the monitors out.
+        roots = self._send("computer", "GET", "/accessibility/roots")["data"]["roots"]
         displays = [root["bounds"] for root in roots if root["kind"] == "display"]
         self._monitors = sorted(
             (int(b["x"]), int(b["y"]), int(b["width"]), int(b["height"])) for b in displays
