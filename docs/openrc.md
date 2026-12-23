@@ -102,8 +102,18 @@ A local target can use your real [driftwm](https://github.com/malbiruk/driftwm)
 session instead of its private desktop. This is off until you turn it on, and it is
 off again after a reboot.
 
-You need a driftwm with the `remote-input` command, which is not in a release yet, and
-the controller from this repository. NVIDIA's package has no Wayland support.
+You need a driftwm with the `remote-input` command and the controller from this
+repository. The command is only in the `remote-input` branch of
+[this fork](https://github.com/Quaziimoto/driftwm/tree/remote-input), based on driftwm
+0.24.0. Install [driftwm's build dependencies](https://github.com/malbiruk/driftwm/blob/main/docs/install.md)
+first, then log out and back in after:
+
+```sh
+git clone -b remote-input https://github.com/Quaziimoto/driftwm.git
+cd driftwm && cargo build --release && sudo make install
+```
+
+NVIDIA's controller package has no Wayland support, so this repository installs its own:
 
 ```sh
 ./scripts/install-screen.sh      # once, and again after each `git pull`
