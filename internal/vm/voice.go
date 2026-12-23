@@ -40,6 +40,7 @@ type VoiceStatus struct {
 	Name    string `json:"name,omitempty"`
 	PID     int    `json:"pid,omitempty"`
 	Working bool   `json:"working"`
+	Paused  bool   `json:"paused"`
 }
 
 // startVoice runs the program detached from this command. Tests replace it.

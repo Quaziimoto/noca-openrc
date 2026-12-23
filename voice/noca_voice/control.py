@@ -37,11 +37,11 @@ class Control:
     def begin(self) -> str | None:
         """Take control for a new task. Returns why not, in words to speak."""
         with self._lock:
-            if self._running:
-                return "I am still working. Say my name and stop to end it."
             state = self._switch.state()
             if state == "paused":
-                return "You paused me. Press mod control R to let me go on."
+                return "I am paused. Press mod control R to let me go on, or say my name and stop to end it."
+            if self._running:
+                return "I am still working. Say my name and stop to end it."
             if state != "active":
                 try:
                     self._switch.start()

@@ -156,8 +156,10 @@ noca voice on laptop             # also turns on `noca vm screen`
 noca voice off laptop            # and returns to the private desktop
 ```
 
-Say "Hey Noca, open my browser and look up the weather". A label in the corner shows what it
-heard and what it is doing. It says the answer aloud, and the label shows any details.
+Say "Hey Noca, open my browser and look up the weather". The cat-eared girl in the corner
+shows what it heard and what it is doing. She says the answer aloud, and her speech bubble
+shows any details. Touching the mouse or keyboard pauses a task: she falls asleep until you
+press `Mod+Ctrl+R`, and the task ends after two minutes. Clicks go through her.
 
 - **The phrase alone gives control of your screen**, whoever says it: a video can too. The
   frame turns orange, and control ends with the task. It does nothing while the screen is

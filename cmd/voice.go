@@ -83,7 +83,10 @@ func renderVoiceStatus(out io.Writer, status vm.VoiceStatus, id string) error {
 		return err
 	}
 	doing := "listening"
-	if status.Working {
+	switch {
+	case status.Paused:
+		doing = "paused, press Mod+Ctrl+R to let it go on"
+	case status.Working:
 		doing = "working"
 	}
 	_, err := fmt.Fprintf(out, "Voice control is on (%s). Say %q and what you want.\n"+

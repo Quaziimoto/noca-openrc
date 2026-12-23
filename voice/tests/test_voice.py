@@ -472,9 +472,23 @@ class AssistantTests(unittest.TestCase):
         self.switch.value = "paused"
         self.assistant.watch()
         self.assertEqual(self.label.shown[-1][0], "paused")
+        self.until(lambda: len(self.voice.said) == 1 and "mod control R" in self.voice.said[0])
         self.assistant.heard("command", "go on")
+        self.until(lambda: len(self.voice.said) == 2)
+        self.assertIn("I am paused", self.voice.said[1])
         self.assertEqual(self.switch.value, "paused")
         self.assertEqual(self.agent.asked, ["open mail"])
+
+    def test_the_pause_is_spoken_once_for_each_task(self):
+        self.assistant.heard("command", "open mail")
+        self.until(lambda: self.agent.asked)
+        for value in ("paused", "active", "paused"):
+            self.switch.value = value
+            self.assistant.watch()
+        self.assertEqual([item[0] for item in self.label.shown[-3:]], ["paused", "working", "paused"])
+        self.assistant.stop("Stopped.")
+        self.until(lambda: self.voice.said[-1:] == ["Stopped."])
+        self.assertEqual(len(self.voice.said), 2)
 
     def ask(self, reply, yes_no=True):
         self.assistant.heard("command", "send it")
@@ -575,11 +589,29 @@ class StreamTests(unittest.TestCase):
 
 
 class LabelTests(unittest.TestCase):
-    def test_long_text_is_cut(self):
-        from noca_voice.desktop import draw_label
+    def test_every_mood_has_a_face_and_she_stays_in_her_corner(self):
+        from noca_voice import desktop
 
-        self.assertLess(draw_label("working", "Working", "word " * 900).height, 520)
-        self.assertIsInstance(draw_label("listening", 'Say "Hey Noca"'), Image.Image)
+        mascot = desktop.Mascot()
+        alone = mascot.draw("listening")
+        self.assertEqual(set(desktop._COLOURS), set(desktop._MOODS))
+        for kind in desktop._MOODS:
+            faces = {mascot.draw(kind, face=face).tobytes() for face in range(4)}
+            self.assertGreaterEqual(len(faces), 3, kind)
+            said = mascot.draw(kind, "Title", "word " * 900)
+            self.assertLess(said.height, 560)
+            corner = said.crop((said.width - alone.width, said.height - alone.height, said.width, said.height))
+            self.assertEqual(corner.tobytes(), mascot.draw(kind).tobytes())
+
+    def test_the_mouth_follows_the_sound(self):
+        import numpy as np
+        from noca_voice.speech import mouth_shapes
+
+        sound = np.concatenate([np.full(800, level, np.float32) for level in (0, 0.2, 0.9)])
+        self.assertEqual(list(mouth_shapes(sound, 10000)), [0, 1, 2])
+        self.assertEqual(list(mouth_shapes(np.zeros(1600, np.float32), 10000)), [0, 0])
+        self.assertEqual(len(mouth_shapes(np.zeros(0, np.float32), 10000)), 0)
+
 
 
 if __name__ == "__main__":

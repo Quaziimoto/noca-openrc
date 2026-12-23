@@ -31,7 +31,7 @@ class Assistant:
         self.agent = agent_factory(self.finished)
         self._answer: queue.Queue | None = None
         self._speech: queue.Queue = queue.Queue()
-        self._paused = False
+        self._paused = self._told = False
         self._request = ""
         self._replies = 0
         threading.Thread(target=self._speak, daemon=True).start()
@@ -40,7 +40,7 @@ class Assistant:
     # -- what the user hears and sees
 
     def idle(self) -> None:
-        self._label.show("listening", f'Say "{self._phrase.phrase}"')
+        self._label.show("listening")
 
     def say(self, text: str, then: Callable[[], None] | None = None) -> None:
         self._speech.put((text, then))
@@ -86,7 +86,7 @@ class Assistant:
             self._label.show("paused", "Not now", refusal)
             self.say(refusal, self._back)
             return
-        self._request, self._paused = text, False
+        self._request, self._paused, self._told = text, False, False
         self._label.show("working", "Working", text)
         # Asking can wait for an interrupted request to end; listening must not.
         threading.Thread(target=self._ask_agent, args=(text, self._control.current()), daemon=True).start()
@@ -115,7 +115,7 @@ class Assistant:
             return
         self._resolve(None)
         spoken, shown = spoken_and_shown(text) if ok and text.strip() else ("Done.",) * 2 if ok else ("Sorry, that did not work.",) * 2
-        self._label.show("heard" if ok else "paused", "Finished" if ok else "Problem", shown)
+        self._label.show("talking" if ok else "sorry", "Finished" if ok else "Problem", shown)
         self._replies += 1
         number = self._replies
         # Leave time to read what is not spoken.
@@ -143,7 +143,10 @@ class Assistant:
         if paused != self._paused:
             self._paused = paused
             if paused:
-                self._label.show("paused", "Paused", "Press Mod+Ctrl+R to let me go on.")
+                self._label.show("paused", "Paused", "You touched the mouse or keyboard. Press Mod+Ctrl+R to let me go on.")
+                if not self._told:  # Once for each task: a hand on the mouse can pause it often.
+                    self._told = True
+                    self.say("I paused, because you touched the mouse or keyboard. Press mod control R to let me go on.")
             else:
                 self._back()
 

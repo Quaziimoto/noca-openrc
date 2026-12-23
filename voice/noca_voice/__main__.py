@@ -134,7 +134,7 @@ def run(options: argparse.Namespace) -> None:
         signal.signal(number, lambda *_: stopping.set())
     bridge = [sys.executable, "-m", "noca_voice", "bridge", str(address)]
     workplace = tempfile.mkdtemp(dir=folder)
-    label = Label(os.environ)
+    label = Label(os.environ, voice.mouth)
     assistant = Assistant(
         phrase, control, voice, label,
         lambda done: Agent(command(bridge, phrase.phrase.split()[-1], options.model), workplace, done),
@@ -195,7 +195,7 @@ def _client(connection: socket.socket, tools, status: dict, control, stopping: t
             return
         if first == "quit":
             stopping.set()
-        stream.write(json.dumps({**status, "working": control.working}) + "\n")
+        stream.write(json.dumps({**status, "working": control.working, "paused": control.working and control.paused()}) + "\n")
 
 
 def bridge(address: str) -> None:

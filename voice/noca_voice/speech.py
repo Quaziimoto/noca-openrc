@@ -5,6 +5,7 @@
 
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -91,6 +92,17 @@ class Engines:
         return stream.result.text.strip()
 
 
+MOUTH_STEP = 0.08  # seconds
+
+
+def mouth_shapes(samples: np.ndarray, rate: int) -> np.ndarray:
+    """How far the mouth is open during each step of the sound: 0, 1 or 2."""
+    size = int(rate * MOUTH_STEP)
+    padded = np.pad(samples, (0, -len(samples) % size)).reshape(-1, size)
+    loudness = np.sqrt((padded**2).mean(axis=1))
+    return np.digitize(loudness, [0.15 * loudness.max(initial=1e-3), 0.5 * loudness.max(initial=1e-3)])
+
+
 class Voice:
     """The speaking half."""
 
@@ -103,13 +115,27 @@ class Voice:
         self._lock = threading.Lock()
         self._playing: subprocess.Popen | None = None
         self._turn = 0
+        self._mouth: tuple[float, np.ndarray] | None = None
 
     def say(self, text: str) -> None:
         """Speak, and return when finished or silenced."""
         turn = self._turn
         audio = self._tts.generate(text[:1200], sid=0, speed=1.05)
         if turn == self._turn:
-            self._play(np.array(audio.samples, dtype=np.float32), audio.sample_rate, turn)
+            samples = np.array(audio.samples, dtype=np.float32)
+            self._mouth = (time.monotonic() + 0.1, mouth_shapes(samples, audio.sample_rate))
+            try:
+                self._play(samples, audio.sample_rate, turn)
+            finally:
+                self._mouth = None
+
+    def mouth(self) -> int | None:
+        """The shape of the mouth right now, or None when not speaking."""
+        speaking = self._mouth
+        if speaking is None:
+            return None
+        step = int((time.monotonic() - speaking[0]) / MOUTH_STEP)
+        return int(speaking[1][step]) if 0 <= step < len(speaking[1]) else 0
 
     def chime(self, up: bool = True) -> None:
         notes = (660, 880) if up else (660, 440)
