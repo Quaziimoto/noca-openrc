@@ -4,7 +4,21 @@
 > **This is an unofficial fork of [NVIDIA/NOCA](https://github.com/NVIDIA/NOCA) that adds
 > OpenRC support**, so NOCA runs on Linux systems without systemd, such as Gentoo.
 > It is not affiliated with or supported by NVIDIA. To install it, see
-> [OpenRC support](docs/openrc.md). The rest of this page is NVIDIA's.
+> [OpenRC support](docs/openrc.md).
+>
+> The fork also adds **voice control** on your own [driftwm](https://github.com/malbiruk/driftwm) screen, described
+> next. The rest of this page is NVIDIA's.
+
+## Hey Noca: voice control (this fork only)
+
+![A pink-haired cartoon girl with cat ears, shown twice: listening to a request, then saying that the browser is open](docs/voice-mascot.png)
+
+Say "Hey Noca, open my browser", or ask a question. She clicks and types on your screen, searches the web, and
+answers aloud. Speech is recognised on your computer and never saved. The text of your requests, and pictures of your
+screen, go to Claude. She asks before sending, buying or deleting anything, and touching the mouse pauses her.
+
+It is off until you turn it on, and it needs [Claude Code](https://claude.com/claude-code). See
+[Voice](docs/openrc.md#voice) for how to install it, and what to know before you do.
 
 ## When to use NOCA
 
