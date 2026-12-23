@@ -30,8 +30,8 @@ You need:
   Chromium.
 
 ```sh
-git clone -b openrc-user-services https://github.com/Quaziimoto/NOCA.git
-cd NOCA
+git clone https://github.com/Quaziimoto/noca-openrc.git
+cd noca-openrc
 ./scripts/install-openrc.sh
 ```
 
