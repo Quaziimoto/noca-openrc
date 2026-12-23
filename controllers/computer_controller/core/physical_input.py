@@ -158,11 +158,23 @@ def _utc_timestamp() -> str:
     )
 
 
-def screen_backend_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Whether this service controls the user's own driftwm session."""
+SCREEN_BACKENDS = ("driftwm", "sway", "wlroots", "hyprland", "niri", "kde", "x11")
+
+
+def screen_backend(env: Mapping[str, str] | None = None) -> str | None:
+    """Which backend controls the user's own session, if this service does."""
 
     effective_env = os.environ if env is None else env
-    return effective_env.get("NOCA_SCREEN_BACKEND", "").strip() == "driftwm"
+    name = effective_env.get("NOCA_SCREEN_BACKEND", "").strip()
+    if name and name not in SCREEN_BACKENDS:
+        raise RuntimeError(f"unknown screen backend: {name}")
+    return name or None
+
+
+def screen_backend_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Whether this service controls the user's own session."""
+
+    return screen_backend(env) is not None
 
 
 def resolve_desktop_resource_key(
@@ -176,7 +188,7 @@ def resolve_desktop_resource_key(
     effective_env = os.environ if env is None else env
 
     if system == "Linux":
-        if screen_backend_enabled(effective_env):
+        if screen_backend(effective_env) not in (None, "x11"):
             display = effective_env.get("WAYLAND_DISPLAY", "").strip()
             return canonical_desktop_resource_key(f"wayland:{display}") if display else None
         display = effective_env.get("DISPLAY", "").strip()

@@ -1809,6 +1809,9 @@ class NativeInputBypassTests(unittest.TestCase):
         xlib_allowed = {
             Path("services/input_controller.py"),
             Path("platforms/linux/x11.py"),
+            # These watch the user's hand and draw the frame. Neither emits input.
+            Path("platforms/linux/screen/touch_x11.py"),
+            Path("platforms/linux/screen/frame.py"),
         }
         observation_native_allowed = {Path("platforms/macos/native.py")}
         macos_semantic_provider = Path("platforms/macos/semantic.py")

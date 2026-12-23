@@ -27,6 +27,7 @@ from computer_controller.core.physical_input import (
     PhysicalInputSession,
     physical_input_authority,
     resolve_desktop_resource_key,
+    screen_backend,
     screen_backend_enabled,
 )
 from computer_controller.core.visual_transforms import round_coordinate
@@ -1694,14 +1695,14 @@ class _LinuxXTestBackend(_BaseBackend):
         return self._emit(self._x.KeyRelease, keycode)
 
 
-class _DriftwmBackend(_BaseBackend):
-    """Mouse and keyboard of the user's own driftwm session.
+class _WaylandBackend(_BaseBackend):
+    """Virtual mouse and keyboard of a compositor with the wlroots protocols.
 
-    driftwm decides whether any of this counts. Asking it before each press
+    ``screen.ipc`` says whether any of this counts. Asking it before each press
     lets NOCA stop and say why, instead of acting into the void.
     """
 
-    name = "driftwm"
+    name = "wayland"
 
     _BUTTONS = {MouseButton.LEFT: 0x110, MouseButton.RIGHT: 0x111, MouseButton.MIDDLE: 0x112}
     _MODIFIERS = {42: 1, 29: 4, 56: 8, 125: 64}
@@ -1859,6 +1860,173 @@ class _DriftwmBackend(_BaseBackend):
                 self._held_modifiers &= ~self._MODIFIERS[code]
                 requests.append(self._modifiers())
             return self._submit(*requests, always=True)
+
+
+class _DriftwmBackend(_WaylandBackend):
+    """The user's own driftwm session, where driftwm itself decides."""
+
+    name = "driftwm"
+
+
+class _GatedXTestBackend(_LinuxXTestBackend):
+    """XTEST in the user's own X11 session. Presses need permission, releases do not."""
+
+    def __init__(self, allowed: Callable[[], bool], **more) -> None:
+        super().__init__(**more)
+        self._allowed = allowed
+
+    def _emit(self, event_type, *args, **kwargs) -> _SubmissionState:
+        release = event_type in (self._x.KeyRelease, self._x.ButtonRelease)
+        if not release and not self._allowed():
+            return _SubmissionState.NOT_SUBMITTED
+        return super()._emit(event_type, *args, **kwargs)
+
+    def let_go(self) -> None:
+        """Release what an earlier process left pressed. X11 does not do that itself."""
+        pressed = self._display.query_keymap()
+        for keycode in range(8, 256):
+            if pressed[keycode // 8] >> keycode % 8 & 1:
+                self._emit(self._x.KeyRelease, keycode)
+        buttons = self._display.screen().root.query_pointer().mask
+        for button in MouseButton:
+            number = self._button_number(button)
+            if buttons & 1 << (7 + number):
+                self._emit(self._x.ButtonRelease, number)
+
+
+class OwnedInput:
+    """The one place through which noca-control acts on the user's session.
+
+    It checks permission and acts under one lock, and knows what is held, so
+    that a pause can let go of everything.
+    """
+
+    ACTIONS = frozenset({"move", "button_down", "button_up", "scroll", "key_down", "key_up"})
+
+    def __init__(self, backend: _InputBackend, allowed: Callable[[], bool]) -> None:
+        self._backend, self._allowed = backend, allowed
+        self._lock = threading.RLock()
+        self._held: dict[tuple[str, str], None] = {}
+
+    def perform(self, action: str, arguments: list) -> bool:
+        """Whether it was done. A release always is: a pause let go already."""
+        if action not in self.ACTIONS:
+            raise ValueError("unknown action")
+        kind, _, direction = action.partition("_")
+        with self._lock:
+            if direction == "up":
+                return self._release(kind, str(arguments[0]))
+            if not self._allowed():
+                return False
+            if action == "move":
+                result = self._backend.move(int(arguments[0]), int(arguments[1]))
+            elif action == "scroll":
+                result = self._scroll(int(arguments[0]), bool(arguments[1]))
+            else:
+                held = kind, str(arguments[0])
+                # Noted first: a failure half way must still be let go.
+                self._held[held] = None
+                result = getattr(self._backend, action)(self._value(*held))
+                if result == _SubmissionState.NOT_SUBMITTED:
+                    del self._held[held]
+            return result == _SubmissionState.SUBMITTED
+
+    def _scroll(self, amount: int, horizontal: bool) -> _SubmissionState:
+        if not self._backend.scroll_button_pairs:
+            return self._backend.scroll(amount, horizontal=horizontal)
+        for _ in range(abs(amount)):
+            step = 1 if amount > 0 else -1
+            result = self._backend.scroll(step, horizontal=horizontal)
+            if result != _SubmissionState.SUBMITTED:
+                return result
+        return _SubmissionState.SUBMITTED if amount else _SubmissionState.NOT_SUBMITTED
+
+    @staticmethod
+    def _value(kind: str, name: str):
+        return MouseButton(name) if kind == "button" else name
+
+    def _release(self, kind: str, name: str) -> bool:
+        if (kind, name) not in self._held:
+            return True
+        result = getattr(self._backend, f"{kind}_up")(self._value(kind, name))
+        self._held.pop((kind, name), None)
+        return result == _SubmissionState.SUBMITTED
+
+    def release_all(self) -> None:
+        with self._lock:
+            for kind, name in reversed(list(self._held)):
+                self._release(kind, name)
+
+    def supports(self, operation: str, keys: tuple[str, ...], text: str | None) -> bool:
+        with self._lock:
+            return self._backend.supports(operation, keys=keys, text=text)
+
+    def screen_size(self) -> tuple[int, int]:
+        with self._lock:
+            return self._backend.screen_size()
+
+    def pointer_position(self) -> tuple[int, int]:
+        with self._lock:
+            return self._backend.pointer_position()
+
+    def alive(self) -> bool:
+        with self._lock:
+            return self._backend.probe()
+
+
+class _ControlBackend(_BaseBackend):
+    """Asks noca-control, which owns the mouse and keyboard and may refuse."""
+
+    name = "noca-control"
+
+    def __init__(self, *, client=None) -> None:
+        if client is None:
+            module = importlib.import_module(
+                "computer_controller.platforms.linux.screen.control_client"
+            )
+            client = module.ControlClient(module.control_path(os.environ))
+        self._client = client
+
+    def close(self) -> None:
+        self._client.close()
+
+    def probe(self) -> bool:
+        return bool(self._client.ask("alive"))
+
+    def supports(
+        self, operation: str, *, keys: tuple[str, ...] = (), text: str | None = None
+    ) -> bool:
+        return bool(self._client.ask("supports", operation=operation, keys=list(keys), text=text))
+
+    def screen_size(self) -> tuple[int, int]:
+        width, height = self._client.ask("size")
+        return int(width), int(height)
+
+    def pointer_position(self) -> tuple[int, int]:
+        x, y = self._client.ask("pointer")
+        return int(x), int(y)
+
+    def _do(self, action: str, *arguments) -> _SubmissionState:
+        done = self._client.ask("do", action=action, arguments=list(arguments))
+        return _SubmissionState.SUBMITTED if done else _SubmissionState.NOT_SUBMITTED
+
+    def move(self, x: int, y: int) -> _SubmissionState:
+        return self._do("move", x, y)
+
+    def button_down(self, button: MouseButton) -> _SubmissionState:
+        return self._do("button_down", button.value)
+
+    def button_up(self, button: MouseButton) -> _SubmissionState:
+        return self._do("button_up", button.value)
+
+    def scroll(self, amount: int, *, horizontal: bool) -> _SubmissionState:
+        return self._do("scroll", amount, horizontal)
+
+    def key_down(self, key: str) -> _SubmissionState:
+        return self._do("key_down", key)
+
+    def key_up(self, key: str) -> _SubmissionState:
+        return self._do("key_up", key)
 
 
 class _MacQuartzBackend(_BaseBackend):
@@ -2605,6 +2773,7 @@ class MacQuartzInputExecutor:
 
 _BACKEND_FACTORIES: dict[str, Callable[[], _InputBackend]] = {
     "driftwm": _DriftwmBackend,
+    "noca-control": _ControlBackend,
     "pyautogui": _PyAutoGUIBackend,
     "sendinput": _WindowsSendInputBackend,
     "xlib_xtest": _LinuxXTestBackend,
@@ -2668,10 +2837,14 @@ _DEFAULT_BACKEND_ORDER = {
 }
 
 
+def _screen_input_name() -> str:
+    return "driftwm" if screen_backend() == "driftwm" else "noca-control"
+
+
 def _operation_order(operation: str) -> tuple[str, ...]:
     if screen_backend_enabled():
         # Any other backend would act through Xwayland, past the user's pause.
-        return ("driftwm",)
+        return (_screen_input_name(),)
     return _BACKEND_ORDER.get(platform.system(), _DEFAULT_BACKEND_ORDER)[operation]
 
 
@@ -2772,7 +2945,8 @@ def get_input_backend_status() -> dict[str, object]:
     names = ("sendinput", "xlib_xtest", "quartz", "pyautogui")
     if screen_backend_enabled():
         loaded_backends = {name: None for name in names}
-        loaded_backends["driftwm"] = _load_backend("driftwm")
+        name = _screen_input_name()
+        loaded_backends[name] = _load_backend(name)
     else:
         loaded_backends = {name: _load_backend(name) for name in names}
     availability = {

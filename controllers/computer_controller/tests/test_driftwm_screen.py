@@ -70,7 +70,14 @@ class WireTests(unittest.TestCase):
 
         def run() -> None:
             for reply in replies:
-                self.received += self.server.recv(65536)
+                burst = b""
+                # The client sends a burst in several writes. A line or a sync ends it.
+                while not burst.endswith(b"\n") and burst[-12:-4] != struct.pack("=IHH", 1, 0, 12):
+                    data = self.server.recv(65536)
+                    if not data:
+                        return
+                    burst += data
+                self.received += burst
                 self.server.sendall(reply)
 
         thread = threading.Thread(target=run, daemon=True)

@@ -457,9 +457,15 @@ class LinuxVisualAdapter:
             ),
             cursor=CursorMetadata(
                 system_cursor_included=True,
-                cursor_position_desktop_px=IntPoint(
-                    x=capture.cursor_position[0],
-                    y=capture.cursor_position[1],
+                **(
+                    {}
+                    if capture.cursor_position is None
+                    else {
+                        "cursor_position_desktop_px": IntPoint(
+                            x=capture.cursor_position[0],
+                            y=capture.cursor_position[1],
+                        )
+                    }
                 ),
                 composition_confirmed=True,
             ),
@@ -714,7 +720,7 @@ class LinuxVisualAdapter:
                 root_minimized=bool(current and current.minimized),
                 **(
                     {"current_bounds": _rect(current.bounds)}
-                    if current is not None
+                    if current is not None and current.bounds is not None
                     else {}
                 ),
                 points=[
@@ -722,6 +728,7 @@ class LinuxVisualAdapter:
                         desktop_point=point,
                         inside_root=bool(
                             current
+                            and current.bounds is not None
                             and current.bounds.contains(point.x, point.y)
                         ),
                         **(
@@ -947,7 +954,7 @@ class LinuxVisualAdapter:
             "provider_identity": root.provider_identity,
             "native_surface_identity": root.surface_identity,
             "kind": root.kind,
-            "bounds": _rect(root.bounds),
+            **({} if root.bounds is None else {"bounds": _rect(root.bounds)}),
             "active": root.active,
             "focused": root.focused,
             "transient": root.transient,

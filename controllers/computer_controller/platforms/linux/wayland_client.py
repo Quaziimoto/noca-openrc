@@ -37,6 +37,12 @@ class Fields:
         self._at += (length + 3) & ~3
         return raw.decode("utf-8", "replace")
 
+    def array(self) -> bytes:
+        length = self.uint()
+        raw = self._data[self._at : self._at + length]
+        self._at += (length + 3) & ~3
+        return raw
+
     def _take(self, layout: str) -> int:
         try:
             (value,) = struct.unpack_from(layout, self._data, self._at)
@@ -95,6 +101,13 @@ class WaylandConnection:
             value, self._next_id = self._next_id, self._next_id + 1
         self._handlers[value] = handler or (lambda opcode, fields: None)
         return value
+
+    def adopt(self, value: int, handler: Handler) -> None:
+        """Listen to an object that the compositor created."""
+        self._handlers[value] = handler
+
+    def forget(self, value: int) -> None:
+        self._handlers.pop(value, None)
 
     def request(self, target: int, opcode: int, *args: int | str, fd: int | None = None) -> None:
         body = b""

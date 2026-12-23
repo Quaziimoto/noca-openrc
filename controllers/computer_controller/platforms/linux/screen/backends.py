@@ -1,0 +1,202 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NOCA OpenRC port contributors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Puts the parts of each backend together, for noca-control and the controller."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+from computer_controller.platforms.linux.screen import lock, windows
+from computer_controller.platforms.linux.screen.control import Parts
+from computer_controller.platforms.linux.screen.control_client import (
+    ControlClient,
+    ControlError,
+    control_path,
+)
+from computer_controller.platforms.linux.screen.native import (
+    PlacedWindow,
+    ScreenError,
+    ScreenVisualNative,
+)
+from computer_controller.platforms.linux.screen.touch import EvdevWatcher, Shortcuts
+from computer_controller.platforms.linux.screen.wayland import ScreenLayout, WaylandScreen
+from computer_controller.platforms.linux.wayland_client import WaylandError, socket_path
+
+_LOCK_LIMIT = (
+    "This desktop does not say when it is locked. NOCA knows the usual lock programs, "
+    "and notices others up to two seconds late"
+)
+_NIRI_LOCK_LIMIT = (
+    "The login service (elogind) does not answer, so NOCA only notices the usual lock programs. "
+    "With another one, stop it yourself before you leave"
+)
+_X11_LOCK_LIMIT = (
+    "X11 does not say when the screen is locked, so NOCA only notices the usual lock programs. "
+    "With another one, stop it yourself before you leave"
+)
+_KEYS_LIMIT = "The program in front also receives the two shortcuts"
+
+
+@dataclass(frozen=True)
+class Kind:
+    """One Wayland desktop with the wlroots protocols."""
+
+    windows: type
+    title: str
+    limits: tuple[str, ...]
+    # Whether the pointer can be followed through screen capture.
+    follows_pointer: bool = True
+
+
+KINDS = {
+    "sway": Kind(windows.SwayWindows, "Sway", (_LOCK_LIMIT, _KEYS_LIMIT)),
+    "wlroots": Kind(
+        windows.ToplevelWindows,
+        "a compositor with the wlroots protocols",
+        ("This desktop does not say where windows are, only which one has focus", _LOCK_LIMIT, _KEYS_LIMIT),
+    ),
+    "hyprland": Kind(
+        windows.HyprlandWindows,
+        "Hyprland",
+        (_KEYS_LIMIT,),
+    ),
+    "niri": Kind(
+        windows.NiriWindows,
+        "niri",
+        ("niri says where floating windows are, but not tiled ones", _KEYS_LIMIT),
+        follows_pointer=False,
+    ),
+}
+
+
+def _lock_probe(name: str, env: Mapping[str, str]) -> tuple[lock.LockProbe, tuple[str, ...]]:
+    """How to notice the lock screen, and what that misses."""
+    login = lock.LoginSession(env)
+    if name == "hyprland":
+        return lock.LockProbe((lambda: lock.hyprland_locked(env),)), ()
+    if name == "niri":
+        # niri tells the login service. It keeps drawing the frame while locked.
+        try:
+            login.locked()
+        except ScreenError:
+            return lock.LockProbe(), (_NIRI_LOCK_LIMIT,)
+        return lock.LockProbe((login.locked,)), ()
+    return lock.LockProbe(hints=(lock.locker_runs, login.locked)), ()
+
+
+class ControlledScreen(WaylandScreen):
+    """What the controller sees: monitors, windows, and the state of noca-control."""
+
+    def __init__(self, env: Mapping[str, str], kind: Kind) -> None:
+        super().__init__(env)
+        try:
+            self.control = ControlClient(control_path(env))
+            self.source = kind.windows(env, self)
+            self._pointer = getattr(self.source, "pointer", None)
+            self._follower = (
+                windows.CursorFollower(self)
+                if self._pointer is None and kind.follows_pointer
+                else None
+            )
+        except Exception:
+            self.connection.close()
+            raise
+
+    def pointer(self) -> tuple[float, float] | None:
+        if self._pointer is not None:
+            return self._pointer()
+        return None if self._follower is None else self._follower.position(self.layout())
+
+    def close(self) -> None:
+        super().close()
+        self.control.close()
+
+
+class ControlledVisualNative(ScreenVisualNative):
+    errors = (WaylandError, ScreenError, ControlError)
+
+    def __init__(self, name: str, *, open_screen=None, **more) -> None:
+        kind = KINDS[name]
+        self.provider, self.prefix = f"linux-{name}", name
+        self.lasting_ids = kind.windows.lasting_ids
+        super().__init__(
+            open_screen=open_screen or (lambda env: ControlledScreen(env, kind)), **more
+        )
+
+    def _control(self, screen) -> str:
+        return screen.control.state()
+
+    def _windows(self, screen, layout: ScreenLayout) -> tuple[PlacedWindow, ...]:
+        return screen.source.windows(layout)
+
+    def _pointer(self, screen) -> tuple[float, float] | None:
+        return screen.pointer()
+
+
+def _build_x11(env: Mapping[str, str], allowed: Callable[[], bool]) -> Parts:
+    from computer_controller.platforms.linux.screen.frame import X11Frame
+    from computer_controller.platforms.linux.screen.touch_x11 import X11Watcher
+    from computer_controller.services import input_controller
+
+    display = env.get("DISPLAY", "").strip()
+    if not display:
+        raise ScreenError("DISPLAY is not set")
+    backend = input_controller._GatedXTestBackend(allowed)
+    backend.let_go()
+    login = lock.LoginSession(env)
+    return Parts(
+        owned=input_controller.OwnedInput(backend, allowed),
+        frame=X11Frame(display),
+        lock=lock.LockProbe(hints=(lock.locker_runs, login.locked)),
+        watch=lambda hand, lost: X11Watcher(hand, lost, name=display),
+        limits=(_X11_LOCK_LIMIT, _KEYS_LIMIT),
+        closing=[backend],
+    )
+
+
+def build(name: str, env: Mapping[str, str], allowed: Callable[[], bool]) -> Parts:
+    """The parts with which noca-control guards this desktop."""
+    if name == "x11":
+        return _build_x11(env, allowed)
+    from computer_controller.platforms.linux.screen.frame import WaylandFrame
+    from computer_controller.services import input_controller
+
+    kind = KINDS[name]
+    screen = WaylandScreen(env)
+    source = kind.windows
+    ask = getattr(source, "pointer", None)
+
+    def cursor() -> tuple[float, float]:
+        if ask is None:
+            raise ScreenError("this desktop does not say where the pointer is")
+        return source(env, screen).pointer()
+
+    # The interface that the driftwm backend already uses.
+    screen.ipc = SimpleNamespace(
+        remote_input=lambda: "active" if allowed() else "off", cursor=cursor
+    )
+    probe, more_limits = _lock_probe(name, env)
+    return Parts(
+        owned=input_controller.OwnedInput(input_controller._WaylandBackend(screen=screen), allowed),
+        frame=WaylandFrame(socket_path(env)),
+        lock=probe,
+        watch=EvdevWatcher,
+        shortcuts=Shortcuts(),
+        limits=kind.limits + more_limits,
+        closing=[screen],
+    )
+
+
+def visual_native(name: str, env: Mapping[str, str]):
+    """What the controller sees of this desktop."""
+    if name == "x11":
+        from computer_controller.platforms.linux.screen.x11_native import X11ScreenNative
+
+        return X11ScreenNative(env=env)
+    return ControlledVisualNative(name, env=env)
+
+
+__all__ = ["KINDS", "ControlledScreen", "ControlledVisualNative", "Kind", "build", "visual_native"]
