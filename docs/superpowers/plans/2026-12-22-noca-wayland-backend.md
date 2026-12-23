@@ -95,4 +95,4 @@
 ### Task 6: Documentation and a full run
 
 - [x] `docs/openrc.md`: how to use it, its limits. `README.md` line.
-- [ ] After the user has installed the new driftwm and said yes: `noca vm screen on laptop`, then a task from the `claude` sandbox. Never start it on their session without their yes.
+- [x] After the user has installed the new driftwm and said yes: `noca vm screen on laptop`, then a task from the `claude` sandbox. Never start it on their session without their yes.
